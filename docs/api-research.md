@@ -37,9 +37,6 @@ Returns a complete wg-quick `.conf` that includes the PrivateKey and PresharedKe
 - An unknown `device` gives no error. The reply contains the keys of the `Default` device.
 - An invalid combination returns `{"error":"Unexpected, zero files in package..."}`.
 
-Script: `./airvpn-wg-gen.sh [-e 1|3] [-p port] [-6] [-4] [-m mtu] [-k keepalive] [-d device] [-o outdir] SERVER_OR_AREA...`
-Writes `.conf` files with owner-only permissions (600).
-
 ## DNS blocklists
 ```
 curl -s "https://airvpn.org/api/dns_lists/?code=air_porn" | jq -r '.items[].match'
