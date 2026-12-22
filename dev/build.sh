@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Make the static binary and the .deb package in dist/.
+#   dev/build.sh [VERSION]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:-0.1.0}
+arch=$(go env GOARCH)
+mkdir -p dist
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o dist/airvpn-tui .
+command -v dpkg-deb >/dev/null || { echo "dist/airvpn-tui (no dpkg-deb, so no package)"; exit; }
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+chmod 755 "$root"
+install -Dm755 dist/airvpn-tui "$root/usr/bin/airvpn-tui"
+install -Dm644 README.md "$root/usr/share/doc/airvpn-tui/README.md"
+mkdir "$root/DEBIAN"
+cat > "$root/DEBIAN/control" <<EOF
+Package: airvpn-tui
+Version: $version
+Architecture: $arch
+Maintainer: airvpn-tui <noreply@localhost>
+Section: net
+Priority: optional
+Recommends: sudo | doas, ca-certificates
+Description: Terminal interface that connects AirVPN with WireGuard
+ Select a server and press Enter. It needs no daemon and no wg-quick.
+EOF
+dpkg-deb --root-owner-group --build "$root" "dist/airvpn-tui_${version}_$arch.deb"

@@ -1,0 +1,301 @@
+package ui
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tui "github.com/grindlemire/go-tui"
+	"github.com/zalando/go-keyring"
+
+	"airvpn-tui/internal/api"
+	"airvpn-tui/internal/core"
+	"airvpn-tui/internal/tunnel"
+)
+
+func testModel(t *testing.T) *model {
+	t.Helper()
+	keyring.MockInit()
+	d := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", d)
+	t.Setenv("XDG_CACHE_HOME", d)
+	c, err := core.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.API.Base = "http://127.0.0.1:0/" // No test may reach the real API.
+	o, err := c.Store.Options()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(c, o)
+	m.queue = func(func()) {} // Drop background results. A test can set its own queue.
+	m.servers = []api.Server{
+		{Name: "Achernar", Country: "Switzerland", CountryCode: "ch", Location: "Zurich", Continent: "Europe", Load: 96, Health: "ok", V4In1: "192.0.2.1", V4In3: "192.0.2.3"},
+		{Name: "Caelum", Country: "Austria", CountryCode: "at", Location: "Vienna", Continent: "Europe", Load: 38, Health: "ok", V4In1: "192.0.2.2"},
+		{Name: "Broken", Country: "Austria", CountryCode: "at", Location: "Vienna", Continent: "Europe", Load: 1, Health: "error", Warning: "Down", V4In1: "192.0.2.9"},
+	}
+	return m
+}
+
+func press(m *model, keys string) {
+	for _, r := range keys {
+		k := tui.KeyEvent{Key: tui.KeyRune, Rune: r}
+		switch r {
+		case '\n':
+			k = tui.KeyEvent{Key: tui.KeyEnter}
+		case '\x1b':
+			k = tui.KeyEvent{Key: tui.KeyEscape}
+		case '\b':
+			k = tui.KeyEvent{Key: tui.KeyBackspace}
+		}
+		m.key(k)
+	}
+}
+
+// tree shows the visible rows: groups with + or -, one space for each level.
+func tree(m *model) string {
+	var out []string
+	for _, r := range m.serverRows() {
+		mark := map[bool]string{true: "-", false: "+"}[r.open]
+		if !r.group {
+			mark = ""
+		}
+		out = append(out, strings.Repeat(" ", r.depth)+mark+r.label)
+	}
+	return strings.Join(out, "\n")
+}
+
+func wantTree(t *testing.T, m *model, what string, rows ...string) {
+	t.Helper()
+	if got := tree(m); got != strings.Join(rows, "\n") {
+		t.Errorf("%s:\n%s", what, got)
+	}
+}
+
+func selected(m *model) string { r, _ := m.selectedRow(); return r.key }
+
+func TestTreeOpensAndCloses(t *testing.T) {
+	m := testModel(t)
+	wantTree(t, m, "start", "-Earth", " -Europe", "  +Austria", "  +Switzerland")
+	press(m, "jj\nj\n")
+	wantTree(t, m, "open", "-Earth", " -Europe", "  -Austria", "   -Vienna", "    Broken", "    Caelum", "  +Switzerland")
+	press(m, "g\n")
+	wantTree(t, m, "close", "+Earth")
+}
+
+func TestFilterOpensGroups(t *testing.T) {
+	m := testModel(t)
+	press(m, "/swi")
+	wantTree(t, m, "filter", "-Earth", " -Europe", "  -Switzerland", "   -Zurich", "    Achernar")
+	if s, ok := m.selectedServer(); !ok || s.Name != "Achernar" {
+		t.Error("Enter would not connect:", s.Name)
+	}
+	press(m, "\n\x1b") // Without the filter, the server stays selected.
+	wantTree(t, m, "after", "-Earth", " -Europe", "  +Austria", "  -Switzerland", "   -Zurich", "    Achernar")
+	if got := selected(m); got != "Earth/Europe/Switzerland/Zurich/Achernar" {
+		t.Error(got)
+	}
+	press(m, "/zzz\n\n") // No result: Enter must do nothing.
+	if m.busy != "" {
+		t.Error(m.busy)
+	}
+}
+
+func TestSortByLoadIsOneList(t *testing.T) {
+	m := testModel(t)
+	press(m, "s") // The cursor is on a group, so it goes to the top.
+	wantTree(t, m, "load", "Broken", "Caelum", "Achernar")
+	if m.cursor[panelServers] != 0 {
+		t.Error(m.cursor)
+	}
+	press(m, "/aus\n")
+	wantTree(t, m, "load with filter", "Broken", "Caelum")
+	press(m, "j\x1bss") // Back to the tree. Caelum stays selected.
+	wantTree(t, m, "name", "-Earth", " -Europe", "  -Austria", "   -Vienna", "    Broken", "    Caelum", "  +Switzerland")
+	if got := selected(m); got != "Earth/Europe/Austria/Vienna/Caelum" {
+		t.Error(got)
+	}
+	press(m, "s")
+	if got := selected(m); got != "Earth/Europe/Austria/Vienna/Caelum" {
+		t.Error("list:", got)
+	}
+	if o, _ := m.core.Store.Options(); o.Sort != "load" {
+		t.Error("not saved:", o.Sort)
+	}
+}
+
+func TestFavorite(t *testing.T) {
+	m := testModel(t)
+	press(m, "/caelum\n\x1bf")
+	if got := tree(m); !strings.HasPrefix(got, "-Favorites\n Caelum\n-Earth") {
+		t.Error(got)
+	}
+	if got := selected(m); got != "Earth/Europe/Austria/Vienna/Caelum" {
+		t.Error("the cursor moved:", got)
+	}
+	if o, _ := m.core.Store.Options(); !slices.Equal(o.Favorites, []string{"Caelum"}) {
+		t.Error("not saved:", o)
+	}
+}
+
+func TestPasswordIsMasked(t *testing.T) {
+	m := testModel(t)
+	loop := make(chan func(), 1)
+	m.queue = func(f func()) { loop <- f }
+	got := make(chan string, 1)
+	go func() {
+		p, _ := m.askPassword("Connect")(true)
+		got <- string(p)
+	}()
+	(<-loop)()
+	press(m, "qx\bd?")
+	var shown strings.Builder
+	for _, l := range m.dialog.lines(40) {
+		for _, s := range l {
+			shown.WriteString(s.Text)
+		}
+	}
+	if s := shown.String(); !strings.Contains(s, "•••") || strings.Contains(s, "qd?") || !strings.Contains(s, "Wrong password") {
+		t.Error(s)
+	}
+	press(m, "\n")
+	if p := <-got; p != "qd?" || m.dialog != nil {
+		t.Errorf("password %q", p)
+	}
+}
+
+func TestServerWithErrorIsRefused(t *testing.T) {
+	m := testModel(t)
+	press(m, "/broken\n\n")
+	if m.busy != "" || !m.isError || !strings.Contains(m.message, "Broken") {
+		t.Error(m.busy, m.message)
+	}
+}
+
+func TestChangedOptionsGiveWarning(t *testing.T) {
+	m := testModel(t)
+	m.status = tunnel.Status{Up: true, State: &tunnel.State{Config: tunnel.Config{
+		Server: "Achernar", Endpoint: "192.0.2.1:1637", Addresses: []string{"10.0.0.2/32", "fd00::2/128"},
+		DNS: []string{"10.128.0.1"}, MTU: 1320, Keepalive: 15, SplitMode: "off"}}}
+	if m.changed() {
+		t.Error("warning without a change")
+	}
+	press(m, "4\n") // Kill switch.
+	if !m.opts.KillSwitch || !m.changed() {
+		t.Error("no warning after a change")
+	}
+}
+
+func TestEntryChangeKeepsValidPort(t *testing.T) {
+	m := testModel(t)
+	m.opts.Entry, m.opts.Port = 3, 51820
+	m.optionRows()[2].change()
+	if m.opts.Entry != 1 || m.opts.Port != 1637 {
+		t.Error(m.opts.Entry, m.opts.Port)
+	}
+}
+
+// screen renders without a terminal.
+func screen(m *model, w, h int) string {
+	v := &view{m: m}
+	buf := tui.NewBuffer(w, h)
+	v.layout(w, h).RenderTo(buf, w, h)
+	return buf.String()
+}
+
+func TestLayout(t *testing.T) {
+	m := testModel(t)
+	press(m, "/achernar\n")
+	s := screen(m, 100, 30)
+	for _, want := range []string{"[1]─Status", "[5]─Account", "Zurich, Switzerland", "192.0.2.1, port 1637", "connect", "96%"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%q is missing in:\n%s", want, s)
+		}
+	}
+	for p := range panelCount {
+		m.setFocus(p)
+		for _, size := range [][2]int{{100, 30}, {60, 20}, {20, 8}, {5, 3}} {
+			screen(m, size[0], size[1]) // Must not panic.
+		}
+	}
+	if os.Getenv("SHOW") != "" {
+		t.Log("\n" + s)
+	}
+}
+
+func TestCutAndWrap(t *testing.T) {
+	if got := cut("abcdef", 4); got != "abc…" {
+		t.Error(got)
+	}
+	if got := wrap("aa bb cc", 5); !slices.Equal(got, []string{"aa bb", "cc"}) {
+		t.Error(got)
+	}
+}
+
+func TestOldExitAddressIsDropped(t *testing.T) {
+	m := testModel(t)
+	answers := []string{"192.0.2.1", "192.0.2.2"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"ip":%q}`, answers[0])
+		answers = answers[1:]
+	}))
+	defer srv.Close()
+	m.core.API.Base = srv.URL + "/"
+	loop := make(chan func(), 1)
+	m.queue = func(f func()) { loop <- f }
+	m.refreshExit()
+	old := <-loop
+	m.refreshExit()
+	(<-loop)()
+	old() // The first answer arrives last.
+	if m.exit.IP != "192.0.2.2" {
+		t.Error(m.exit.IP)
+	}
+}
+
+func TestMessageGoesAwayAfterKey(t *testing.T) {
+	m := testModel(t)
+	m.info("Done")
+	press(m, "j")
+	if m.message != "" {
+		t.Error(m.message)
+	}
+}
+
+func TestSessionDetails(t *testing.T) {
+	m := testModel(t)
+	m.account = &api.UserInfo{Login: "x", DaysLeft: 100, Sessions: []api.Session{
+		{Device: "pc", Server: "Achernar", Since: time.Now().Add(-2 * time.Hour).Unix(), Read: 1000, Write: 5000000, SpeedWrite: 125000, ExitV4: "192.0.2.50"},
+		{Device: "phone", Server: "Achernar"},
+	}}
+	press(m, "5")
+	s := screen(m, 100, 34)
+	for _, want := range []string{"Active sessions (2)", "2 h 0 min", "↓ 5.0 MB  ↑ 1.0 kB", "1.0 Mb/s", "192.0.2.50", "ok, load 96%"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%q is missing in:\n%s", want, s)
+		}
+	}
+	press(m, "\n")
+	if m.dialog == nil || !strings.Contains(strings.Join(m.dialog.text, " "), "Other devices") {
+		t.Error("no warning for the other device")
+	}
+}
+
+func TestClickOpensGroup(t *testing.T) {
+	m := testModel(t)
+	v := &view{m: m, app: &tui.App{}}
+	v.layout(100, 30)
+	click := func(row int) {
+		v.HandleMouse(tui.MouseEvent{Button: tui.MouseLeft, Action: tui.MousePress, X: 5, Y: statusHeight + 1 + row})
+	}
+	click(2)
+	wantTree(t, m, "click on Austria", "-Earth", " -Europe", "  -Austria", "   +Vienna", "  +Switzerland")
+	click(12) // Below the last row.
+	wantTree(t, m, "click below", "-Earth", " -Europe", "  -Austria", "   +Vienna", "  +Switzerland")
+}
