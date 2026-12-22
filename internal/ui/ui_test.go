@@ -553,3 +553,23 @@ func TestLicenseTextIsComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestExportAsksForName(t *testing.T) {
+	m := testModel(t)
+	press(m, "1e") // The cursor is on a group, and no server is known.
+	if m.dialog != nil {
+		t.Fatal("no server, but a dialog")
+	}
+	press(m, "/caelum\n1e")
+	if m.dialog == nil || string(m.dialog.value) != "caelum" || !strings.Contains(m.dialog.text[0], "Caelum") {
+		t.Fatal(m.dialog)
+	}
+	press(m, "/\n")
+	if m.dialog == nil || m.busy != "" || !strings.Contains(strings.Join(m.dialog.text, " "), "! ") {
+		t.Error("accepted a bad name")
+	}
+	press(m, "\x1b2e")
+	if m.dialog != nil {
+		t.Error("e must operate only in the Status panel")
+	}
+}

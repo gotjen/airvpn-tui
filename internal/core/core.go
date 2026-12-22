@@ -209,6 +209,15 @@ func (c *Core) EnableBoot(ctx context.Context, h *elevate.Helper, o store.Option
 	return h.Boot(&spec)
 }
 
+// Export writes a wg-quick config for this server.
+func (c *Core) Export(ctx context.Context, h *elevate.Helper, o store.Options, s api.Server, name string, replace bool) error {
+	k, _, err := c.keys(ctx, o.Device, s.Name, false)
+	if err != nil {
+		return err
+	}
+	return h.Export(Spec(k, o, s, nil), name, replace)
+}
+
 // Disconnect removes the local tunnel. The VPN is off after that. Release is a
 // separate step, because it needs the network and can fail.
 func (c *Core) Disconnect(h *elevate.Helper) error {

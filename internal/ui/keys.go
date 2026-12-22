@@ -165,6 +165,8 @@ func (m *model) runeKey(r rune) {
 	case 'n', 'e', 'w', 'x', 'i', 'o':
 		if m.focus == panelAccount {
 			m.accountKey(r)
+		} else if r == 'e' && m.focus == panelStatus {
+			m.startExport()
 		}
 	case 'u':
 		m.withRoot("Read the handshake", func(context.Context, *elevate.Helper) error { return nil }, func() {})

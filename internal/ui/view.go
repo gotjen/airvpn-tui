@@ -571,7 +571,7 @@ func (m *model) footer(w int) *tui.Element {
 	case m.filterOn:
 		hints = []string{"enter", "keep filter", "esc", "clear"}
 	case m.focus == panelStatus:
-		hints = []string{"j k", "scroll", "d", "disconnect", "?", "help", "q", "close"}
+		hints = []string{"j k", "scroll", "e", "export .conf", "d", "disconnect", "u", "handshake", "?", "help", "q", "close"}
 	case m.focus == panelSplit, m.focus == panelOptions:
 		hints = []string{"enter", "change", "a", "apply", "d", "disconnect", "?", "help", "q", "close"}
 	case m.focus == panelAccount && !m.core.API.HasKey():
@@ -615,7 +615,7 @@ func helpLines() []line {
 		{"j k ↓ ↑", "move"}, {"h l ← → tab", "change the panel"}, {"1 to 5", "go to a panel"}, {"g G", "first, last"},
 		{"c", "connect to the selected server"}, {"enter, space", "open or close a group, change an option"}, {"d", "disconnect, or restore the network"}, {"a", "apply changed options"},
 		{"/", "filter servers and countries"}, {"s", "sort: name (tree), load, users (list)"}, {"f", "favorite on or off"},
-		{"n e w x", "account: new, rename, renew, delete or end"}, {"i o", "account: log in, log out"}, {"u", "read the handshake (root)"}, {"r", "refresh"}, {"q", "close; the VPN stays on"},
+		{"e", "status: export a .conf file for wg-quick"}, {"n e w x", "account: new, rename, renew, delete or end"}, {"i o", "account: log in, log out"}, {"u", "read the handshake (root)"}, {"r", "refresh"}, {"q", "close; the VPN stays on"},
 	} {
 		out = append(out, line{span(blue, pad(k[0], 14)), span(plain, k[1])})
 	}
