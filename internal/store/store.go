@@ -102,6 +102,23 @@ func (s *Store) readFile() (map[string]string, error) {
 func (s *Store) APIKey() (string, error)  { return s.get(itemKey) }
 func (s *Store) SetAPIKey(k string) error { return s.set(itemKey, k) }
 
+// Forget deletes the API key and the WireGuard keys from the keyring and from
+// the file.
+func (s *Store) Forget() error {
+	var errs []error
+	if s.keyring {
+		for _, item := range []string{itemKey, itemWG} {
+			if err := keyring.Delete(service, item); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("keyring: %w", err))
+			}
+		}
+	}
+	if err := os.Remove(s.secretFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
 // DeviceKeys holds the WireGuard configuration of one AirVPN device.
 type DeviceKeys struct {
 	Device string       `json:"device"`
@@ -176,35 +193,6 @@ func (s *Store) CachedServers() []api.Server {
 
 func (s *Store) CacheServers(v []api.Server) error {
 	return writeJSON(filepath.Join(s.cacheDir, "servers.json"), v)
-}
-
-// OldKeyFile is the key file that earlier scripts used.
-func OldKeyFile() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".ssh", "airvpn.apikey")
-}
-
-// ReadOldKey reads AIRVPN_API_KEY from the shell file, or a bare key.
-func ReadOldKey(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	for line := range strings.Lines(string(b)) {
-		line = strings.TrimPrefix(strings.TrimSpace(line), "export ")
-		if v, ok := strings.CutPrefix(line, "AIRVPN_API_KEY="); ok {
-			line = v
-		} else if strings.ContainsAny(line, "=# ") {
-			continue
-		}
-		if line = strings.Trim(line, `"'`); line != "" {
-			return line, nil
-		}
-	}
-	return "", fmt.Errorf("no key in %s", path)
 }
 
 func readJSON(path string, v any) error {

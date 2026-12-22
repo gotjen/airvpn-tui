@@ -16,6 +16,7 @@ import (
 
 	"airvpn-tui/internal/api"
 	"airvpn-tui/internal/core"
+	"airvpn-tui/internal/store"
 	"airvpn-tui/internal/tunnel"
 )
 
@@ -28,7 +29,7 @@ func TestMain(m *testing.M) {
 func testModel(t *testing.T) *model {
 	t.Helper()
 	d := t.TempDir()
-	t.Setenv("HOME", d) // No test may read the real key file.
+	t.Setenv("HOME", d) // No test may use the real files.
 	t.Setenv("XDG_CONFIG_HOME", d)
 	t.Setenv("XDG_CACHE_HOME", d)
 	c, err := core.New()
@@ -277,6 +278,7 @@ func TestMessageGoesAwayAfterKey(t *testing.T) {
 
 func TestSessionDetails(t *testing.T) {
 	m := testModel(t)
+	m.core.API.SetKey("test")
 	m.account = &api.UserInfo{Login: "x", DaysLeft: 100, Sessions: []api.Session{
 		{Device: "pc", Server: "Achernar", Since: time.Now().Add(-2 * time.Hour).Unix(), Read: 1000, Write: 5000000, SpeedWrite: 125000, ExitV4: "192.0.2.50"},
 		{Device: "phone", Server: "Achernar"},
@@ -326,6 +328,7 @@ func TestEnterDoesNotConnect(t *testing.T) {
 
 func TestDeviceDialogs(t *testing.T) {
 	m := testModel(t)
+	m.core.API.SetKey("test")
 	m.opts.Device = "pc"
 	m.account = &api.UserInfo{}
 	m.devices = []api.Device{{Name: "pc", ID: "1", Status: "ready"}, {Name: "phone", ID: "2", Status: "renew"}}
@@ -382,5 +385,96 @@ func TestOnionFailureAsks(t *testing.T) {
 	press(m, "y")
 	if m.core.API.OnionInUse() {
 		t.Error("still on Tor after yes")
+	}
+}
+
+// pump runs background results until the condition is true.
+func pump(t *testing.T, queue chan func(), what string, ok func() bool) {
+	t.Helper()
+	limit := time.After(5 * time.Second)
+	for !ok() {
+		select {
+		case f := <-queue:
+			f()
+		case <-limit:
+			t.Fatal("no result: " + what)
+		}
+	}
+}
+
+func TestLogoutAndLogin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch key := r.Header.Get("API-KEY"); {
+		case key != "old" && key != "new":
+			fmt.Fprint(w, `{"error":"wrong key"}`)
+		case strings.Contains(r.URL.Path, "devices"):
+			fmt.Fprint(w, `{"devices":[]}`)
+		default:
+			fmt.Fprintf(w, `{"user":{"login":"user-%s","expiration_days":100}}`, key)
+		}
+	}))
+	defer srv.Close()
+	m := testModel(t)
+	queue := make(chan func(), 100)
+	m.queue = func(f func()) { queue <- f }
+	m.core.API.Base = srv.URL + "/"
+	m.core.Store.SetAPIKey("old")
+	m.core.Store.SetDeviceKeys(store.DeviceKeys{Device: "pc"})
+	m.core.API.SetKey("old")
+	m.account, m.devices = &api.UserInfo{Login: "user-old"}, []api.Device{{Name: "pc"}}
+
+	press(m, "5i")
+	if m.dialog != nil {
+		t.Fatal("login without a logout")
+	}
+	press(m, "on")
+	if !m.core.API.HasKey() {
+		t.Fatal("logged out after no")
+	}
+	m.refreshAccount(ignore) // Its answer arrives after the logout.
+	late := <-queue
+	press(m, "oy")
+	pump(t, queue, "logout", func() bool { return !m.core.API.HasKey() && m.dialog != nil })
+	late()
+	if m.account != nil || m.devices != nil {
+		t.Error("the old account is still there")
+	}
+	if _, err := m.core.Store.APIKey(); !errors.Is(err, store.ErrNotFound) {
+		t.Error("API key:", err)
+	}
+	if _, err := m.core.Store.DeviceKeys(); !errors.Is(err, store.ErrNotFound) {
+		t.Error("WireGuard keys:", err)
+	}
+	if err := m.core.LoadKey(); err != core.ErrNoKey {
+		t.Error("a restart logs in again:", err)
+	}
+	if m.dialog == nil || !m.dialog.masked {
+		t.Fatal("no request for a new key")
+	}
+
+	press(m, "bad\n")
+	pump(t, queue, "wrong key", func() bool { return m.dialog != nil })
+	if m.core.API.HasKey() || !strings.Contains(strings.Join(m.dialog.text, " "), "wrong key") {
+		t.Error("wrong key:", m.dialog.text)
+	}
+	press(m, "\x1bi")
+	press(m, "new\n")
+	pump(t, queue, "login", func() bool { return m.account != nil })
+	if m.account.Login != "user-new" || m.busy != "" {
+		t.Error(m.account.Login, m.busy)
+	}
+	if k, err := m.core.Store.APIKey(); k != "new" || err != nil {
+		t.Error("not stored:", k, err)
+	}
+}
+
+func TestLogoutWarnsAboutTheVPN(t *testing.T) {
+	m := testModel(t)
+	m.core.API.SetKey("test")
+	m.status = tunnel.Status{Up: true, Boot: true, State: &tunnel.State{}}
+	m.askLogout()
+	text := strings.Join(m.dialog.text, " ")
+	if !strings.Contains(text, "disconnects the VPN") || !strings.Contains(text, "start at boot") {
+		t.Error(text)
 	}
 }

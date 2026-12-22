@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 
@@ -37,37 +36,40 @@ func New() (*Core, error) {
 	return &Core{API: api.New(""), Store: st}, nil
 }
 
-// LoadKey reads the key from the store, or from the old key file. The path of
-// the old file is not empty if the key came from there.
-func (c *Core) LoadKey(ctx context.Context) (oldFile string, err error) {
+// LoadKey reads the key from the store.
+func (c *Core) LoadKey() error {
 	key, err := c.Store.APIKey()
-	if err == nil {
-		c.API.SetKey(key)
-		return "", nil
-	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return "", err
-	}
-	path := store.OldKeyFile()
-	key, err = store.ReadOldKey(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", ErrNoKey
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrNoKey
 	}
 	if err != nil {
-		return "", err
-	}
-	return path, c.SetKey(ctx, key)
-}
-
-// SetKey tests a key and then stores it.
-func (c *Core) SetKey(ctx context.Context, key string) error {
-	key = strings.TrimSpace(key)
-	c.API.SetKey(key)
-	if _, err := c.API.UserInfo(ctx); err != nil {
-		c.API.SetKey("")
 		return err
 	}
-	return c.Store.SetAPIKey(key)
+	c.API.SetKey(key)
+	return nil
+}
+
+// SetKey tests a key and then stores it. A key that fails changes nothing.
+func (c *Core) SetKey(ctx context.Context, key string) error {
+	key = strings.TrimSpace(key)
+	if _, err := c.API.WithKey(key).UserInfo(ctx); err != nil {
+		return err
+	}
+	if err := c.Store.SetAPIKey(key); err != nil {
+		return err
+	}
+	c.API.SetKey(key)
+	return nil
+}
+
+// Logout deletes the secrets of the account from this PC. The account and its
+// devices do not change.
+func (c *Core) Logout() error {
+	if err := c.Store.Forget(); err != nil {
+		return err
+	}
+	c.API.SetKey("")
+	return nil
 }
 
 // SelectAddress uses the onion address if Tor operates on this PC, unless the

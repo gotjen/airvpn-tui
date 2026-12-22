@@ -6,7 +6,7 @@ Terminal interface for AirVPN with WireGuard. Linux only.
 
 - Kernel with WireGuard and nftables
 - `sudo` or `doas`
-- AirVPN API key (airvpn.org: Client Area, API settings)
+- AirVPN API key: <https://airvpn.org/apisettings/>
 - For split tunneling: cgroup v2; for services: systemd 255 or later
 
 ## Installation
@@ -43,6 +43,8 @@ airvpn-tui -h, --help       show the usage
 
 The first start asks for the API key. The first connection makes an AirVPN device with the hostname of the PC.
 
+To use a different account, press `o` in the Account panel, then enter the new API key. A logout disconnects the VPN, stops the start at boot, and deletes the API key and the WireGuard keys from the PC. It does not change the AirVPN account: its devices stay, and the API key stays valid until you delete it on airvpn.org.
+
 The VPN stays on after you close the interface. To start it at boot, use `Start at boot` in the Options panel. This needs systemd and an installed program (see Installation).
 
 If the PC restarts while the VPN is on and Tailscale is in use, run `airvpn-tui down` to restore the Tailscale DNS setting.
@@ -60,6 +62,7 @@ The AirVPN API cannot change DNS blocklists. Change them on airvpn.org.
 | `c` | connect to the selected server |
 | Enter, Space | open or close a group, or change an option |
 | `n` `e` `w` `x` | Account panel: new device, rename, renew the keys, delete the device or end the session |
+| `i` `o` | Account panel: log in with an API key, log out |
 | `d` | disconnect |
 | `a` | apply changed options |
 | `/` | filter |

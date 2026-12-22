@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"airvpn-tui/internal/api"
+	"airvpn-tui/internal/elevate"
 	"airvpn-tui/internal/store"
 )
 
@@ -48,6 +49,12 @@ func (m *model) ownDevice(d api.Device) bool { return d.Name == m.opts.Device }
 func (m *model) accountKey(r rune) {
 	row := m.selectedAccount()
 	switch {
+	case r == 'i':
+		m.login()
+	case r == 'o':
+		m.askLogout()
+	case !m.core.API.HasKey():
+		m.info("Press i to log in first")
 	case r == 'n':
 		m.askAddDevice("")
 	case r == 'x' && row.session != nil:
@@ -64,6 +71,69 @@ func (m *model) accountKey(r rune) {
 	case r == 'x':
 		m.askDelete(*row.device)
 	}
+}
+
+func (m *model) login() {
+	switch {
+	case m.busy != "":
+		m.info("Wait: %s", m.busy)
+	case m.core.API.HasKey():
+		m.info("Press o to log out first")
+	default:
+		m.askKey("")
+	}
+}
+
+func (m *model) askLogout() {
+	if !m.core.API.HasKey() {
+		m.info("You are not logged in. Press i to log in.")
+		return
+	}
+	text := []string{"This deletes the API key and the WireGuard keys from this PC. Your AirVPN account and its devices do not change."}
+	if m.status.State != nil {
+		text = append(text, "! This disconnects the VPN.")
+	}
+	if m.status.Boot {
+		text = append(text, "! This stops the start at boot, because its file contains keys.")
+	}
+	m.dialog = &dialog{title: "Log out?", text: text, submit: func(string) { m.logout() }}
+}
+
+// logout first removes the tunnel and the start at boot, because they use the
+// keys of the account. Only these steps need root.
+func (m *model) logout() {
+	state, boot := m.status.State, m.status.Boot
+	if state == nil && !boot {
+		m.deviceAction("Log out", func(context.Context) error { return m.core.Logout() }, func() { m.loggedOut(nil) })
+		return
+	}
+	var releaseErr error
+	m.withRoot("Log out", func(ctx context.Context, h *elevate.Helper) error {
+		if boot {
+			if err := h.Boot(nil); err != nil {
+				return err
+			}
+		}
+		if state != nil {
+			if err := m.core.Disconnect(h); err != nil {
+				return err
+			}
+			// This needs the API key. A failure must not prevent the logout.
+			releaseErr = m.core.Release(ctx, state.Config.Device, state.Config.Server)
+		}
+		return m.core.Logout()
+	}, func() { m.loggedOut(releaseErr) })
+}
+
+func (m *model) loggedOut(releaseErr error) {
+	m.accountGen++
+	m.account, m.devices = nil, nil
+	m.clampCursors()
+	m.info("Logged out")
+	if releaseErr != nil {
+		m.fail(fmt.Errorf("logged out, but AirVPN did not release the session: %w", releaseErr))
+	}
+	m.askKey("")
 }
 
 func (m *model) checkName(name string) error {
@@ -193,8 +263,11 @@ func (m *model) accountLine(r accountRow) line {
 }
 
 func (m *model) accountDetail() []line {
+	if !m.core.API.HasKey() {
+		return []line{text(plain, "Not logged in"), nil, text(dim, "i logs in with an API key"), field("Get a key", plain, "%s", apiKeyPage)}
+	}
 	if m.account == nil {
-		return []line{text(dim, "No data. Press r to try again.")}
+		return []line{text(dim, "No data. Press r to try again."), nil, text(dim, "o logs out")}
 	}
 	days := green
 	if m.account.DaysLeft <= expiryDays {
@@ -206,6 +279,7 @@ func (m *model) accountDetail() []line {
 		field("Devices", plain, "%d", len(m.devices)),
 		field("Sessions", plain, "%d", len(m.account.Sessions)),
 		field("Key store", plain, "%s", m.core.Store.Backend()),
+		text(dim, "o logs out and deletes the keys from this PC"),
 		nil,
 	}
 	switch r := m.selectedAccount(); {

@@ -162,7 +162,7 @@ func (m *model) runeKey(r rune) {
 		m.toggleFavorite()
 	case 'r':
 		m.refreshAll()
-	case 'n', 'e', 'w', 'x':
+	case 'n', 'e', 'w', 'x', 'i', 'o':
 		if m.focus == panelAccount {
 			m.accountKey(r)
 		}

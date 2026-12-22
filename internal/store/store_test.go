@@ -3,7 +3,6 @@ package store
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/zalando/go-keyring"
@@ -53,16 +52,6 @@ func TestFileFallbackIsPrivate(t *testing.T) {
 	}
 }
 
-func TestReadOldKey(t *testing.T) {
-	for _, text := range []string{"AIRVPN_API_KEY=abc\n", "# c\nexport AIRVPN_API_KEY=\"abc\"\n", "abc\n"} {
-		p := filepath.Join(t.TempDir(), "k")
-		os.WriteFile(p, []byte(text), 0o600)
-		if k, err := ReadOldKey(p); k != "abc" || err != nil {
-			t.Errorf("%q: %q %v", text, k, err)
-		}
-	}
-}
-
 func TestInvalidPortFallsBack(t *testing.T) {
 	keyring.MockInit()
 	s := open(t)
@@ -71,5 +60,28 @@ func TestInvalidPortFallsBack(t *testing.T) {
 	s.SetOptions(o)
 	if o, err := s.Options(); err != nil || o.Port != 1637 {
 		t.Fatal(o, err)
+	}
+}
+
+func TestForget(t *testing.T) {
+	for name, start := range map[string]func(){
+		"keyring": keyring.MockInit,
+		"file":    func() { keyring.MockInitWithError(errors.New("no service")) },
+	} {
+		start()
+		s := open(t)
+		if err := s.Forget(); err != nil {
+			t.Errorf("%s, empty: %v", name, err)
+		}
+		s.SetAPIKey("k")
+		s.SetDeviceKeys(DeviceKeys{Device: "pc"})
+		if err := s.Forget(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		_, keyErr := s.APIKey()
+		_, wgErr := s.DeviceKeys()
+		if !errors.Is(keyErr, ErrNotFound) || !errors.Is(wgErr, ErrNotFound) {
+			t.Errorf("%s: %v, %v", name, keyErr, wgErr)
+		}
 	}
 }

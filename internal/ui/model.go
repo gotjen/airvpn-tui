@@ -36,6 +36,7 @@ const (
 	accountEvery = time.Minute
 	oldHandshake = 3 * time.Minute // WireGuard makes a new one after 2 minutes.
 	expiryDays   = 14
+	apiKeyPage   = "https://airvpn.org/apisettings/"
 )
 
 var sortModes = []string{"name", "load", "users"}
@@ -65,16 +66,17 @@ type model struct {
 	filterOn bool            // The filter line gets the keys.
 	toggled  map[string]bool // Groups that differ from the default.
 
-	status    tunnel.Status
-	statusErr string
-	downRate  float64
-	upRate    float64
-	lastRead  time.Time
-	exit      api.ExitInfo
-	exitGen   int // Drops an answer from before a route change.
-	account   *api.UserInfo
-	devices   []api.Device
-	tailscale tunnel.Tailscale
+	status     tunnel.Status
+	statusErr  string
+	downRate   float64
+	upRate     float64
+	lastRead   time.Time
+	exit       api.ExitInfo
+	exitGen    int // Drops an answer from before a route change.
+	account    *api.UserInfo
+	accountGen int // Drops an answer from before a logout.
+	devices    []api.Device
+	tailscale  tunnel.Tailscale
 
 	services   []string
 	apps       []split.App
@@ -241,6 +243,7 @@ func (m *model) refreshAccount(done func(error)) {
 		done(nil)
 		return
 	}
+	gen := m.accountGen
 	background(m, func(ctx context.Context) (accountData, error) {
 		u, err := m.core.API.UserInfo(ctx)
 		if err != nil {
@@ -249,6 +252,10 @@ func (m *model) refreshAccount(done func(error)) {
 		d, err := m.core.API.Devices(ctx)
 		return accountData{u, d}, err
 	}, func(d accountData, err error) {
+		if gen != m.accountGen {
+			done(nil)
+			return
+		}
 		done(err)
 		if err != nil {
 			return
@@ -289,30 +296,32 @@ func (m *model) refreshSplit() {
 // --- key and root access ---
 
 func (m *model) loadKey() {
-	background(m, func(ctx context.Context) (string, error) { return m.core.LoadKey(ctx) }, func(old string, err error) {
+	background(m, func(context.Context) (struct{}, error) { return struct{}{}, m.core.LoadKey() }, func(_ struct{}, err error) {
 		switch {
 		case err == core.ErrNoKey:
 			m.askKey("")
 		case err != nil:
 			m.fail(err)
 		default:
-			if old != "" {
-				m.askDeleteOldKey(old)
-			}
 			m.refreshAccount(m.report)
 		}
 	})
 }
 
 func (m *model) askKey(problem string) {
-	text := []string{"Make a key on airvpn.org: Client Area, API settings.", "Store: " + m.core.Store.Backend()}
+	text := []string{"Get your API key: " + apiKeyPage, "Store: " + m.core.Store.Backend()}
 	if problem != "" {
 		text = append(text, "! "+problem)
 	}
 	m.dialog = &dialog{title: "AirVPN API key", text: text, input: true, masked: true, submit: func(key string) {
-		m.info("Testing the key")
+		if m.busy != "" {
+			m.info("Wait: %s", m.busy)
+			return
+		}
+		m.busy = "Test the API key"
 		background(m, func(ctx context.Context) (struct{}, error) { return struct{}{}, m.core.SetKey(ctx, key) },
 			func(_ struct{}, err error) {
+				m.busy = ""
 				if err != nil {
 					m.askKey(err.Error())
 					return
@@ -321,21 +330,6 @@ func (m *model) askKey(problem string) {
 				m.refreshAccount(m.report)
 			})
 	}}
-}
-
-func (m *model) askDeleteOldKey(path string) {
-	m.dialog = &dialog{
-		title: "Delete the old key file?",
-		text: []string{"The API key is now in: " + m.core.Store.Backend(), "Old file: " + path,
-			"Scripts that read this file stop working if you delete it."},
-		submit: func(string) {
-			if err := removeFile(path); err != nil {
-				m.fail(err)
-				return
-			}
-			m.info("Deleted %s", path)
-		},
-	}
 }
 
 // withRoot runs work with the root helper. It asks for the password if there

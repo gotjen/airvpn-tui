@@ -4,7 +4,7 @@
 #   SERVER_OR_AREA: server name (Achernar), country code (ch), continent (europe), or earth
 # Example: airvpn-wg-gen.sh -p 47107 -o ./confs Achernar Alhena ch
 set -euo pipefail
-source "${AIRVPN_KEYFILE:-$HOME/.ssh/airvpn.apikey}"   # provides AIRVPN_API_KEY
+: "${AIRVPN_API_KEY:?set this variable to your key from https://airvpn.org/apisettings/}"
 
 entry=1 port=1637 entry_ip=ipv4 exit_ip=both device=Default outdir=. mtu=1320 keepalive=15
 while getopts "e:p:64d:o:m:k:" o; do case $o in
