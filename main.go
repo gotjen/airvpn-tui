@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,12 @@ import (
 )
 
 var version = "dev" // The build script sets it.
+
+//go:embed LICENSE
+var license string
+
+//go:embed THIRD_PARTY_LICENSES
+var thirdParty string // dev/licenses.sh makes it.
 
 const usage = `airvpn-tui - AirVPN with WireGuard
 
@@ -48,7 +55,7 @@ func dispatch(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(args) == 0 {
-		return ui.Run()
+		return ui.Run(license + "\n" + thirdParty)
 	}
 	if wantsHelp(args) {
 		fmt.Print(usage)

@@ -6,13 +6,16 @@ cd "$(dirname "$0")/.."
 version=${1:-0.1.0}
 arch=$(go env GOARCH)
 mkdir -p dist
+dev/licenses.sh
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o dist/airvpn-tui .
 command -v dpkg-deb >/dev/null || { echo "dist/airvpn-tui (no dpkg-deb, so no package)"; exit; }
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 chmod 755 "$root"
 install -Dm755 dist/airvpn-tui "$root/usr/bin/airvpn-tui"
-install -Dm644 README.md "$root/usr/share/doc/airvpn-tui/README.md"
+for f in README.md LICENSE THIRD_PARTY_LICENSES; do
+  install -Dm644 "$f" "$root/usr/share/doc/airvpn-tui/$f"
+done
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
 Package: airvpn-tui

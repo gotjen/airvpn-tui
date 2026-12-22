@@ -23,7 +23,8 @@ func (v *view) Watchers() []tui.Watcher {
 }
 
 // Run opens the interface. The VPN stays on after it closes.
-func Run() error {
+// The Status panel shows the license texts.
+func Run(licenses string) error {
 	c, err := core.New()
 	if err != nil {
 		return err
@@ -34,6 +35,7 @@ func Run() error {
 	}
 	c.SelectAddress(opts)
 	m := newModel(c, opts)
+	m.licenses = licenses
 	v := &view{m: m}
 	app, err := tui.NewApp(tui.WithRootComponent(v), tui.WithMouse())
 	if err != nil {

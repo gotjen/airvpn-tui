@@ -57,7 +57,7 @@ The AirVPN API cannot change DNS blocklists. Change them on airvpn.org.
 
 | Key | Action |
 |---|---|
-| `j` `k`, arrows | move |
+| `j` `k`, arrows | move; in the Status panel: scroll |
 | `h` `l`, Tab, `1`-`5` | change the panel |
 | `c` | connect to the selected server |
 | Enter, Space | open or close a group, or change an option |
@@ -90,3 +90,9 @@ dev/test-netns.sh   # tunnel, in a container
 dev/test-sudo.sh    # password request, in containers
 dev/test-live.sh    # real AirVPN connection, in a container
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+The binary contains code from other projects. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). `dev/build.sh` updates this file. The interface shows all license texts in the Status panel, below the connection data.

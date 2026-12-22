@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	tui "github.com/grindlemire/go-tui"
-
 	"airvpn-tui/internal/api"
 )
 
@@ -289,5 +287,5 @@ func (r treeRow) detail() []line {
 	if r.open {
 		action = "close"
 	}
-	return append(out, nil, line{span(tui.NewStyle().Dim(), "Press Enter to "+action+" the group")})
+	return append(out, nil, line{span(dim, "Press Enter to "+action+" the group")})
 }

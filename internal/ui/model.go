@@ -62,6 +62,8 @@ type model struct {
 	focus    panel
 	cursor   [panelCount]int
 	servers  []api.Server
+	licenses string // The license texts of the program and its dependencies.
+	scrolls  int    // How far the connection pane can scroll. The Status cursor is its position.
 	filter   string
 	filterOn bool            // The filter line gets the keys.
 	toggled  map[string]bool // Groups that differ from the default.
@@ -639,6 +641,8 @@ func (m *model) sessions() []api.Session {
 
 func (m *model) rows(p panel) int {
 	switch p {
+	case panelStatus:
+		return m.scrolls + 1
 	case panelServers:
 		return len(m.serverRows())
 	case panelSplit:

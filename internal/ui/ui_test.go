@@ -478,3 +478,78 @@ func TestLogoutWarnsAboutTheVPN(t *testing.T) {
 		t.Error(text)
 	}
 }
+
+func TestLicensesInStatusPanel(t *testing.T) {
+	m := testModel(t)
+	m.licenses = "MIT License\n" + strings.Repeat("filler\n", 100) + "    " + strings.Repeat("long ", 30) + "\nlast line\n"
+	if s := screen(m, 100, 30); strings.Contains(s, "License info") {
+		t.Error("the Servers panel shows the licenses")
+	}
+	press(m, "1")
+	s := screen(m, 100, 30)
+	order := []int{strings.Index(s, "Tailscale"), strings.Index(s, "--------------------"), strings.Index(s, "License info:"), strings.Index(s, "MIT License")}
+	if order[0] < 0 || !slices.IsSorted(order) {
+		t.Errorf("order %v in:\n%s", order, s)
+	}
+	for _, l := range m.licenseLines(40) {
+		for _, p := range l {
+			if p.Style != dim || tui.StringWidth(p.Text) > 40 {
+				t.Errorf("style or width of %q", p.Text)
+			}
+		}
+	}
+	press(m, "G")
+	if s = screen(m, 100, 30); !strings.Contains(s, "last line") || strings.Contains(s, "License info") {
+		t.Errorf("no scroll to the end:\n%s", s)
+	}
+	press(m, "21")
+	if s = screen(m, 100, 30); !strings.Contains(s, "License info") {
+		t.Error("the pane does not start at the top again")
+	}
+}
+
+func TestWheelScrollsLicenses(t *testing.T) {
+	m := testModel(t)
+	m.licenses = strings.Repeat("filler\n", 100)
+	v := &view{m: m, app: &tui.App{}}
+	mouse := func(b tui.MouseButton, x, y int) {
+		v.layout(100, 30)
+		v.HandleMouse(tui.MouseEvent{Button: b, Action: tui.MousePress, X: x, Y: y})
+	}
+	mouse(tui.MouseWheelDown, 80, 10) // The Servers panel has the focus.
+	if m.cursor[panelStatus] != 0 {
+		t.Error("scrolled without the focus")
+	}
+	press(m, "1")
+	mouse(tui.MouseWheelDown, 80, 10)
+	mouse(tui.MouseWheelDown, 5, 2)
+	mouse(tui.MouseLeft, 80, 10)
+	mouse(tui.MouseLeft, 5, 2)
+	if m.cursor[panelStatus] != 6 {
+		t.Error("position:", m.cursor[panelStatus])
+	}
+	mouse(tui.MouseLeft, 5, statusHeight+2)
+	if m.focus != panelServers {
+		t.Error("a click must still change the panel")
+	}
+}
+
+func TestLicenseTextIsComplete(t *testing.T) {
+	data, err := os.ReadFile("../../THIRD_PARTY_LICENSES")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := testModel(t)
+	m.licenses = string(data)
+	for _, w := range []int{40, 72, 200} {
+		var shown strings.Builder
+		for _, l := range m.licenseLines(w)[4:] { // Without the heading.
+			for _, s := range l {
+				shown.WriteString(s.Text + " ")
+			}
+		}
+		if !slices.Equal(strings.Fields(shown.String()), strings.Fields(string(data))) {
+			t.Errorf("width %d: words are missing", w)
+		}
+	}
+}

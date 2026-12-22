@@ -182,7 +182,10 @@ func (m *model) connectSelected() {
 }
 
 func (m *model) setFocus(p panel) {
-	m.focus = p % panelCount
+	if p %= panelCount; p == panelStatus && m.focus != p {
+		m.cursor[p] = 0 // Show the connection first, not the licenses.
+	}
+	m.focus = p
 	if m.focus == panelSplit {
 		m.refreshSplit()
 	}

@@ -19,6 +19,7 @@ const (
 	narrow          = 72 // Below this width, there is no detail pane.
 	dialogWidth     = 64
 	loadWidth       = 5
+	fullLine        = 60 // A line of a license text that is this long is not the end of a paragraph.
 	maskRune        = "•"
 )
 
@@ -26,7 +27,7 @@ const (
 var (
 	plain  = tui.NewStyle()
 	bold   = plain.Bold()
-	dim    = plain.Dim()
+	dim    = subtle()
 	green  = color(tui.Green)
 	yellow = color(tui.Yellow)
 	red    = color(tui.Red)
@@ -39,6 +40,14 @@ func color(c tui.Color) tui.Style {
 		return tui.NewStyle()
 	}
 	return tui.NewStyle().Foreground(c)
+}
+
+// subtle is bright black, because some terminals show the dim attribute as normal text.
+func subtle() tui.Style {
+	if os.Getenv("NO_COLOR") != "" {
+		return tui.NewStyle().Dim()
+	}
+	return color(tui.BrightBlack)
 }
 
 // flex sets a direction. Without DisplayFlex, go-tui ignores the direction.
@@ -118,10 +127,13 @@ func wrap(s string, width int) []string {
 // area is the position of a panel, for the mouse.
 type area struct{ x, y, w, h, first int }
 
+func (a area) has(x, y int) bool { return x >= a.x && x < a.x+a.w && y >= a.y && y < a.y+a.h }
+
 type view struct {
-	m     *model
-	app   *tui.App
-	areas [panelCount]area
+	m      *model
+	app    *tui.App
+	areas  [panelCount]area
+	detail area // The pane on the right. It scrolls with the Status panel.
 }
 
 func (v *view) KeyMap() tui.KeyMap {
@@ -133,8 +145,20 @@ func (v *view) HandleMouse(e tui.MouseEvent) bool {
 	if m.dialog != nil || m.help || e.Action != tui.MousePress {
 		return false
 	}
+	if m.focus == panelStatus && (v.detail.has(e.X, e.Y) || v.areas[panelStatus].has(e.X, e.Y)) {
+		switch e.Button {
+		case tui.MouseWheelUp:
+			m.move(-3)
+		case tui.MouseWheelDown:
+			m.move(3)
+		default:
+			return false
+		}
+		v.app.MarkDirty()
+		return true
+	}
 	for p, a := range v.areas {
-		if e.X < a.x || e.X >= a.x+a.w || e.Y < a.y || e.Y >= a.y+a.h {
+		if !a.has(e.X, e.Y) {
 			continue
 		}
 		switch e.Button {
@@ -179,13 +203,21 @@ func (v *view) layout(w, h int) *tui.Element {
 	root := tui.New(tui.WithSize(w, h), flex(tui.Column))
 	body := tui.New(tui.WithSize(w, max(0, h-1)), flex(tui.Row))
 	left := w
+	v.detail, v.m.scrolls = area{}, 0
 	if w >= narrow {
 		left = max(minLeftWidth, w/3)
 	}
 	body.AddChild(v.panels(left, h-1))
 	if w >= narrow {
 		title, lines := v.m.detail(w - left - 4)
-		body.AddChild(box(title, lines, w-left, h-1, false, -1, 0))
+		first := 0
+		if v.m.focus == panelStatus {
+			v.m.scrolls = max(0, len(lines)-(h-3))
+			v.m.clampCursors()
+			first = v.m.cursor[panelStatus]
+		}
+		v.detail = area{x: left, w: w - left, h: h - 1}
+		body.AddChild(box(title, lines, w-left, h-1, false, -1, first))
 	}
 	root.AddChild(body, v.m.footer(w))
 	return root
@@ -386,7 +418,7 @@ func (m *model) detail(w int) (string, []line) {
 	}
 	switch m.focus {
 	case panelStatus:
-		return "Connection", append(out, m.connectionDetail()...)
+		return "Connection", append(append(out, m.connectionDetail()...), m.licenseLines(w)...)
 	case panelSplit:
 		return "Split tunnel", append(out, m.splitDetail(w)...)
 	case panelOptions:
@@ -482,6 +514,32 @@ func (m *model) connectionDetail() []line {
 		field("Keys", plain, "%s", m.core.Store.Backend()))
 }
 
+// licenseLines wraps the texts again for the width, but keeps short lines and the indentation.
+func (m *model) licenseLines(w int) []line {
+	out := []line{nil, text(dim, "--------------------"), nil, text(dim, "License info:")}
+	source := strings.Split(strings.TrimSpace(m.licenses), "\n")
+	for i := 0; i < len(source); i++ {
+		words := strings.TrimLeft(source[i], " ")
+		indent := source[i][:len(source[i])-len(words)]
+		// A long line without a period continues on the next line.
+		for tui.StringWidth(source[i]) >= fullLine && !strings.HasSuffix(source[i], ".") && i+1 < len(source) {
+			next := strings.TrimPrefix(source[i+1], indent)
+			if next == "" || next[0] == ' ' || len(next)+len(indent) != len(source[i+1]) {
+				break
+			}
+			words += " " + next
+			i++
+		}
+		if len(indent) > w/2 {
+			indent = ""
+		}
+		for _, part := range wrap(words, w-len(indent)) {
+			out = append(out, text(dim, "%s", indent+part))
+		}
+	}
+	return out
+}
+
 func (m *model) splitDetail(w int) []line {
 	var out []line
 	for _, p := range []string{
@@ -512,6 +570,8 @@ func (m *model) footer(w int) *tui.Element {
 	switch {
 	case m.filterOn:
 		hints = []string{"enter", "keep filter", "esc", "clear"}
+	case m.focus == panelStatus:
+		hints = []string{"j k", "scroll", "d", "disconnect", "?", "help", "q", "close"}
 	case m.focus == panelSplit, m.focus == panelOptions:
 		hints = []string{"enter", "change", "a", "apply", "d", "disconnect", "?", "help", "q", "close"}
 	case m.focus == panelAccount && !m.core.API.HasKey():
