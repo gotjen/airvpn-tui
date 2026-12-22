@@ -3,7 +3,7 @@
 Findings from probing `https://airvpn.org/api/<service>/` (2026-12-21).
 
 ## Auth
-- Send the key as a header: `API-KEY: $AIRVPN_API_KEY` (from `~/.ssh/airvpn.apikey`).
+- Send the key as a header: `API-KEY: $AIRVPN_API_KEY`.
 - `status/`, `whatismyip/`, `dns_lists/` work without a key.
 - `/api/` itself redirects to `/apisettings/` (web UI, login required).
 

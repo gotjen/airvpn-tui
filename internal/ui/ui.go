@@ -9,8 +9,7 @@ import (
 	"airvpn-tui/internal/core"
 )
 
-func userID() int                  { return os.Getuid() }
-func removeFile(path string) error { return os.Remove(path) }
+func userID() int { return os.Getuid() }
 
 func (v *view) Watchers() []tui.Watcher {
 	every := func(d time.Duration, f func()) tui.Watcher {

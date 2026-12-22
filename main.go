@@ -99,7 +99,7 @@ func up(ctx context.Context, name string) error {
 		return err
 	}
 	c.SelectAddress(o)
-	if _, err := c.LoadKey(ctx); err != nil {
+	if err := c.LoadKey(); err != nil {
 		return err
 	}
 	if name == "" {
@@ -167,7 +167,7 @@ func down(ctx context.Context) error {
 	if o, err := c.Store.Options(); err == nil {
 		c.SelectAddress(o)
 	}
-	_, keyErr := c.LoadKey(ctx) // Down must also operate without a key.
+	keyErr := c.LoadKey() // Down must also operate without a key.
 	if err := c.Disconnect(h); err != nil {
 		return err
 	}

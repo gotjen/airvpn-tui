@@ -56,6 +56,14 @@ func New(key string) *Client {
 func (c *Client) SetKey(key string) { c.key.Store(&key) }
 func (c *Client) HasKey() bool      { return *c.key.Load() != "" }
 
+// WithKey returns a client with a different key and the same address.
+func (c *Client) WithKey(key string) *Client {
+	n := New(key)
+	n.Base, n.poll = c.Base, c.poll
+	n.tor.Store(c.tor.Load())
+	return n
+}
+
 func newHTTP(proxy func(*http.Request) (*url.URL, error), timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
