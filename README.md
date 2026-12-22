@@ -43,9 +43,13 @@ airvpn-tui -h, --help       show the usage
 
 The first start asks for the API key. The first connection makes an AirVPN device with the hostname of the PC.
 
-The VPN stays on after you close the interface. It does not start at boot.
+The VPN stays on after you close the interface. To start it at boot, use `Start at boot` in the Options panel. This needs systemd and an installed program (see Installation).
 
 If the PC restarts while the VPN is on and Tailscale is in use, run `airvpn-tui down` to restore the Tailscale DNS setting.
+
+If Tor operates on the PC (port 9050 or 9150), API requests use the onion address of AirVPN. To change this, use `API address` in the Options panel.
+
+The AirVPN API cannot change DNS blocklists. Change them on airvpn.org.
 
 ## Controls
 
@@ -53,7 +57,9 @@ If the PC restarts while the VPN is on and Tailscale is in use, run `airvpn-tui 
 |---|---|
 | `j` `k`, arrows | move |
 | `h` `l`, Tab, `1`-`5` | change the panel |
-| Enter, Space | connect, open or close a group, or change the item |
+| `c` | connect to the selected server |
+| Enter, Space | open or close a group, or change an option |
+| `n` `e` `w` `x` | Account panel: new device, rename, renew the keys, delete the device or end the session |
 | `d` | disconnect |
 | `a` | apply changed options |
 | `/` | filter |
@@ -68,7 +74,10 @@ If the PC restarts while the VPN is on and Tailscale is in use, run `airvpn-tui 
 
 - Secrets: system keyring, or `~/.config/airvpn-tui/secrets.json` (mode 0600)
 - Options: `~/.config/airvpn-tui/options.json`
-- State: `/var/lib/airvpn-tui/state.json`
+- State: `/var/lib/airvpn-tui/state.json` (no secrets)
+- Start at boot: `/etc/airvpn-tui/boot.json` (keys, only for root), `/etc/systemd/system/airvpn-tui.service`
+
+The kernel gets the WireGuard config directly. There is no `.conf` file.
 
 ## Tests
 

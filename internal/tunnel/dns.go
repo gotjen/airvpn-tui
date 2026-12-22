@@ -166,6 +166,7 @@ type Tailscale struct {
 	Running   bool
 	AcceptDNS bool
 	Suffix    string
+	State     string
 	ExitNode  bool // This PC offers itself as an exit node.
 }
 
@@ -181,7 +182,7 @@ func readTailscale() Tailscale {
 	}
 	if out, err := exec.Command("tailscale", "status", "--json", "--peers=false").Output(); err == nil {
 		if json.Unmarshal(out, &status) == nil {
-			t.Running, t.Suffix = status.BackendState == "Running", status.MagicDNSSuffix
+			t.Running, t.Suffix, t.State = status.BackendState == "Running", status.MagicDNSSuffix, status.BackendState
 			t.ExitNode = status.Self.ExitNodeOption
 		}
 	}

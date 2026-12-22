@@ -15,7 +15,7 @@ Findings from probing `https://airvpn.org/api/<service>/` (2026-12-21).
 | `userinfo/` | yes | Account: premium, expiration, credits, connected. `sessions`: per session device, server, exit IPs, start time, bytes, speed (from the server side). The list has a delay of approximately 10 s, and old sessions stay longer |
 | `notification/` | yes | `{"result":"ok"}` (nothing pending) |
 | `server/?name=X` | yes | Traffic/stat time series for one server (large) |
-| `devices/` | yes | List of devices with public key and tunnel IPs. `action=add` returns an `id`, ignores a name, and makes "New device". `action=modify&id=..&name=..` renames it. Status changes from `create` to `ready`. Servers accept the keys some seconds later. Renew and delete are not tested |
+| `devices/` | yes | List of devices with public key and tunnel IPs. `action=add` returns an `id`, ignores a name, and makes "New device". `action=modify&id=..&name=..` renames it. Status changes from `create` to `ready`. Servers accept the keys some seconds later. `action=renew&id=..` gives new keys and new tunnel IPs after 5 to 10 s, and `renew_counter` increases. `action=delete&id=..` removes the device. A delete while the status is `create` gets lost, so wait for `ready` |
 | `dns_lists/` | no | Catalog of 24 DNS blocklists; `?code=<id>` dumps one (see below) |
 | `generator/` | yes | Config generator (see below) |
 | `disconnect/` | yes | `server=<name>` ends the sessions on that server. `device=<name>` is documented, but ended 0 sessions in tests with two devices (2026-12-22). **An unknown parameter is ignored, and all sessions end** |
@@ -50,3 +50,11 @@ curl -s "https://airvpn.org/api/dns_lists/?code=air_porn" | jq -r '.items[].matc
 ## Files
 - `raw/`: endpoint responses
 - `dns/`: dumped `air_porn` list
+
+## Onion address
+
+`https://airvpn3epnw2fnsbx5x2ppzjs6vxtdarldas7wjyqvhscj7x43fxylqd.onion/api/` comes from the `onion-location` header of airvpn.org. It has a valid TLS certificate. `http` redirects to `https`. `whatismyip` sees no address there.
+
+## DNS blocklists
+
+`dns_lists/` only describes the lists. No API service was found that changes the DNS settings of an account or device (2026-12-22).

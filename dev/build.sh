@@ -23,6 +23,18 @@ Section: net
 Priority: optional
 Recommends: sudo | doas, ca-certificates
 Description: Terminal interface that connects AirVPN with WireGuard
- Select a server and press Enter. It needs no daemon and no wg-quick.
+ Select a server and press c. It needs no daemon and no wg-quick.
 EOF
+# Without the program, the service for the start at boot would fail forever.
+cat > "$root/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -e /etc/systemd/system/airvpn-tui.service ]; then
+  systemctl disable --now airvpn-tui.service || true
+  rm -f /etc/systemd/system/airvpn-tui.service /etc/airvpn-tui/boot.json
+  rmdir /etc/airvpn-tui 2>/dev/null || true
+  systemctl daemon-reload || true
+fi
+EOF
+chmod 755 "$root/DEBIAN/prerm"
 dpkg-deb --root-owner-group --build "$root" "dist/airvpn-tui_${version}_$arch.deb"

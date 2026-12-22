@@ -42,7 +42,7 @@ func New() (*Core, error) {
 func (c *Core) LoadKey(ctx context.Context) (oldFile string, err error) {
 	key, err := c.Store.APIKey()
 	if err == nil {
-		c.API.Key = key
+		c.API.SetKey(key)
 		return "", nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
@@ -61,12 +61,50 @@ func (c *Core) LoadKey(ctx context.Context) (oldFile string, err error) {
 
 // SetKey tests a key and then stores it.
 func (c *Core) SetKey(ctx context.Context, key string) error {
-	c.API.Key = strings.TrimSpace(key)
+	key = strings.TrimSpace(key)
+	c.API.SetKey(key)
 	if _, err := c.API.UserInfo(ctx); err != nil {
-		c.API.Key = ""
+		c.API.SetKey("")
 		return err
 	}
-	return c.Store.SetAPIKey(c.API.Key)
+	return c.Store.SetAPIKey(key)
+}
+
+// SelectAddress uses the onion address if Tor operates on this PC, unless the
+// options forbid it.
+func (c *Core) SelectAddress(o store.Options) {
+	if o.NoOnion {
+		c.API.UseOnion("")
+	} else {
+		c.API.UseOnion(api.FindTor())
+	}
+}
+
+// RenameDevice also changes the options and the stored keys if the device is
+// the one of this PC.
+func (c *Core) RenameDevice(ctx context.Context, d api.Device, name string) error {
+	if err := c.API.RenameDevice(ctx, d.ID, name); err != nil {
+		return err
+	}
+	k, err := c.Store.DeviceKeys()
+	if errors.Is(err, store.ErrNotFound) || err == nil && k.Device != d.Name {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	k.Device = name
+	return c.Store.SetDeviceKeys(k)
+}
+
+// RenewDevice replaces the keys of a device on the account. If the device is
+// the one of this PC, it also gets the new keys.
+func (c *Core) RenewDevice(ctx context.Context, d api.Device, own bool, server string) error {
+	if err := c.API.RenewDevice(ctx, d); err != nil || !own {
+		return err
+	}
+	_, _, err := c.keys(ctx, d.Name, server, true)
+	return err
 }
 
 // Servers downloads the server list and updates the cache.
@@ -159,6 +197,16 @@ func (c *Core) Connect(ctx context.Context, h *elevate.Helper, o store.Options, 
 	return err
 }
 
+// EnableBoot starts the VPN with this server at each boot.
+func (c *Core) EnableBoot(ctx context.Context, h *elevate.Helper, o store.Options, s api.Server) error {
+	k, _, err := c.keys(ctx, o.Device, s.Name, false)
+	if err != nil {
+		return err
+	}
+	spec := Spec(k, o, s, nil)
+	return h.Boot(&spec)
+}
+
 // Disconnect removes the local tunnel. The VPN is off after that. Release is a
 // separate step, because it needs the network and can fail.
 func (c *Core) Disconnect(h *elevate.Helper) error {
@@ -170,7 +218,7 @@ func (c *Core) Disconnect(h *elevate.Helper) error {
 // the same server, because the API would end that session too. The old session
 // then ends by itself.
 func (c *Core) Release(ctx context.Context, device, server string) error {
-	if c.API.Key == "" {
+	if !c.API.HasKey() {
 		return ErrNoKey
 	}
 	u, err := c.API.UserInfo(ctx)

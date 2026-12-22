@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,10 +19,16 @@ import (
 	"airvpn-tui/internal/tunnel"
 )
 
+// One false keyring for all tests, because background work can outlast a test.
+func TestMain(m *testing.M) {
+	keyring.MockInit()
+	os.Exit(m.Run())
+}
+
 func testModel(t *testing.T) *model {
 	t.Helper()
-	keyring.MockInit()
 	d := t.TempDir()
+	t.Setenv("HOME", d) // No test may read the real key file.
 	t.Setenv("XDG_CONFIG_HOME", d)
 	t.Setenv("XDG_CACHE_HOME", d)
 	c, err := core.New()
@@ -94,14 +101,14 @@ func TestFilterOpensGroups(t *testing.T) {
 	press(m, "/swi")
 	wantTree(t, m, "filter", "-Earth", " -Europe", "  -Switzerland", "   -Zurich", "    Achernar")
 	if s, ok := m.selectedServer(); !ok || s.Name != "Achernar" {
-		t.Error("Enter would not connect:", s.Name)
+		t.Error("c would not connect:", s.Name)
 	}
 	press(m, "\n\x1b") // Without the filter, the server stays selected.
 	wantTree(t, m, "after", "-Earth", " -Europe", "  +Austria", "  -Switzerland", "   -Zurich", "    Achernar")
 	if got := selected(m); got != "Earth/Europe/Switzerland/Zurich/Achernar" {
 		t.Error(got)
 	}
-	press(m, "/zzz\n\n") // No result: Enter must do nothing.
+	press(m, "/zzz\nc") // No result: c must do nothing.
 	if m.busy != "" {
 		t.Error(m.busy)
 	}
@@ -172,7 +179,7 @@ func TestPasswordIsMasked(t *testing.T) {
 
 func TestServerWithErrorIsRefused(t *testing.T) {
 	m := testModel(t)
-	press(m, "/broken\n\n")
+	press(m, "/broken\nc")
 	if m.busy != "" || !m.isError || !strings.Contains(m.message, "Broken") {
 		t.Error(m.busy, m.message)
 	}
@@ -249,9 +256,9 @@ func TestOldExitAddressIsDropped(t *testing.T) {
 	m.core.API.Base = srv.URL + "/"
 	loop := make(chan func(), 1)
 	m.queue = func(f func()) { loop <- f }
-	m.refreshExit()
+	m.refreshExit(ignore)
 	old := <-loop
-	m.refreshExit()
+	m.refreshExit(ignore)
 	(<-loop)()
 	old() // The first answer arrives last.
 	if m.exit.IP != "192.0.2.2" {
@@ -274,14 +281,19 @@ func TestSessionDetails(t *testing.T) {
 		{Device: "pc", Server: "Achernar", Since: time.Now().Add(-2 * time.Hour).Unix(), Read: 1000, Write: 5000000, SpeedWrite: 125000, ExitV4: "192.0.2.50"},
 		{Device: "phone", Server: "Achernar"},
 	}}
-	press(m, "5")
+	m.devices = []api.Device{{Name: "pc", ID: "1", Status: "ready"}, {Name: "phone", ID: "2", Status: "renew"}}
+	press(m, "5jjjj") // Header, two devices, header, session.
 	s := screen(m, 100, 34)
-	for _, want := range []string{"Active sessions (2)", "2 h 0 min", "↓ 5.0 MB  ↑ 1.0 kB", "1.0 Mb/s", "192.0.2.50", "ok, load 96%"} {
+	for _, want := range []string{"Active sessions", "2 h 0 min", "↓ 5.0 MB  ↑ 1.0 kB", "1.0 Mb/s", "192.0.2.50", "ok, load 96%"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("%q is missing in:\n%s", want, s)
 		}
 	}
 	press(m, "\n")
+	if m.dialog != nil {
+		t.Error("Enter must not end a session")
+	}
+	press(m, "x")
 	if m.dialog == nil || !strings.Contains(strings.Join(m.dialog.text, " "), "Other devices") {
 		t.Error("no warning for the other device")
 	}
@@ -298,4 +310,77 @@ func TestClickOpensGroup(t *testing.T) {
 	wantTree(t, m, "click on Austria", "-Earth", " -Europe", "  -Austria", "   +Vienna", "  +Switzerland")
 	click(12) // Below the last row.
 	wantTree(t, m, "click below", "-Earth", " -Europe", "  -Austria", "   +Vienna", "  +Switzerland")
+}
+
+func TestEnterDoesNotConnect(t *testing.T) {
+	m := testModel(t)
+	press(m, "/caelum\n\n ")
+	if m.busy != "" || !strings.Contains(m.message, "Press c") {
+		t.Error(m.busy, m.message)
+	}
+	press(m, "4c") // Not in the Servers panel.
+	if m.busy != "" {
+		t.Error(m.busy)
+	}
+}
+
+func TestDeviceDialogs(t *testing.T) {
+	m := testModel(t)
+	m.opts.Device = "pc"
+	m.account = &api.UserInfo{}
+	m.devices = []api.Device{{Name: "pc", ID: "1", Status: "ready"}, {Name: "phone", ID: "2", Status: "renew"}}
+	press(m, "5jx")
+	if m.dialog == nil || !strings.Contains(strings.Join(m.dialog.text, " "), "device of this PC") {
+		t.Fatal("no strong warning for the own device")
+	}
+	press(m, "nj") // No. Then the device that is not ready.
+	for _, k := range "ewx" {
+		if press(m, string(k)); m.dialog != nil || !strings.Contains(m.message, "Wait") {
+			t.Errorf("%c: change of a device that is not ready", k)
+		}
+	}
+	press(m, "nPhone\n") // The name exists.
+	if m.dialog == nil || !strings.Contains(strings.Join(m.dialog.text, " "), "exists") || m.busy != "" {
+		t.Error("accepted a name that exists")
+	}
+	press(m, "tablet\n")
+	if m.dialog != nil || m.busy != "Add tablet" {
+		t.Error(m.busy)
+	}
+}
+
+func TestRefreshReportsTheEnd(t *testing.T) {
+	m := testModel(t)
+	press(m, "r")
+	if m.message != "Refreshing" || m.refresh == 0 {
+		t.Fatal(m.message, m.refresh)
+	}
+	for m.refresh > 1 {
+		m.refreshed(nil)
+	}
+	m.refreshed(errors.New("no answer"))
+	if m.message != "no answer" || !m.isError {
+		t.Error(m.message)
+	}
+}
+
+func TestOnionFailureAsks(t *testing.T) {
+	m := testModel(t)
+	m.core.API.SetKey("test")
+	m.core.API.UseOnion("127.0.0.1:1")
+	m.fail(fmt.Errorf("x: %w", api.ErrOnion))
+	if m.dialog == nil || !m.core.API.OnionInUse() {
+		t.Fatal("the user must decide")
+	}
+	press(m, "n")
+	m.fail(api.ErrOnion)
+	if m.dialog != nil || !m.core.API.OnionInUse() {
+		t.Error("asked again after no")
+	}
+	m.keepTor = false
+	m.fail(api.ErrOnion)
+	press(m, "y")
+	if m.core.API.OnionInUse() {
+		t.Error("still on Tor after yes")
+	}
 }

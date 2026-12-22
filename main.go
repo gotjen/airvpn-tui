@@ -21,8 +21,9 @@ import (
 
 var version = "dev" // The build script sets it.
 
-const usage = `airvpn-tui: AirVPN with WireGuard
+const usage = `airvpn-tui - AirVPN with WireGuard
 
+Usage:
   airvpn-tui                  open the interface
   airvpn-tui up [SERVER]      connect; SERVER is a name or a country (ch)
   airvpn-tui down             disconnect
@@ -69,6 +70,10 @@ func dispatch(args []string) error {
 		return runInScope(rest)
 	case cmd == "helper" && len(rest) == 0: // Internal: the root side.
 		return elevate.Serve(os.Stdin, os.Stdout)
+	case cmd == "boot-up" && len(rest) == 0: // Internal: for the systemd service.
+		return tunnel.BootUp()
+	case cmd == "boot-down" && len(rest) == 0:
+		return tunnel.Down()
 	case cmd == "version":
 		fmt.Println(version)
 		return nil
@@ -89,11 +94,12 @@ func up(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.LoadKey(ctx); err != nil {
-		return err
-	}
 	o, err := c.Store.Options()
 	if err != nil {
+		return err
+	}
+	c.SelectAddress(o)
+	if _, err := c.LoadKey(ctx); err != nil {
 		return err
 	}
 	if name == "" {
@@ -128,6 +134,11 @@ func up(ctx context.Context, name string) error {
 	if err := c.Connect(ctx, h, o, server, apps); err != nil {
 		return err
 	}
+	if st != nil && st.Config.Server != server.Name {
+		if err := c.Release(ctx, st.Config.Device, st.Config.Server); err != nil {
+			fmt.Fprintln(os.Stderr, "AirVPN did not release the old session:", err)
+		}
+	}
 	o.LastServer = server.Name
 	if err := c.Store.SetOptions(o); err != nil {
 		return err
@@ -153,6 +164,9 @@ func down(ctx context.Context) error {
 		return err
 	}
 	defer h.Close()
+	if o, err := c.Store.Options(); err == nil {
+		c.SelectAddress(o)
+	}
 	_, keyErr := c.LoadKey(ctx) // Down must also operate without a key.
 	if err := c.Disconnect(h); err != nil {
 		return err

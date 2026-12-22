@@ -56,9 +56,17 @@ func Up(s Spec) error {
 		st = nil
 	}
 	if st != nil {
-		return change(st, s, p)
+		err = change(st, s, p)
+	} else {
+		err = connect(s, p)
 	}
-	return connect(s, p)
+	if err == nil && BootEnabled() {
+		// The start at boot uses the last connection.
+		if err := writeBoot(s); err != nil {
+			return fmt.Errorf("the VPN is on, but the start at boot keeps the old connection: %w", err)
+		}
+	}
+	return err
 }
 
 func connect(s Spec, p parsed) (err error) {
@@ -403,6 +411,7 @@ type Status struct {
 	State     *State    `json:"state"`
 	Up        bool      `json:"up"`
 	Stale     bool      `json:"stale"`
+	Boot      bool      `json:"boot"`
 	RX        uint64    `json:"rx"`
 	TX        uint64    `json:"tx"`
 	Handshake time.Time `json:"handshake"`
@@ -413,7 +422,7 @@ func ReadStatus() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	s := Status{State: st}
+	s := Status{State: st, Boot: BootEnabled()}
 	link, err := netlink.LinkByName(Interface)
 	s.Up = err == nil && st != nil && !st.FromEarlierBoot()
 	s.Stale = st != nil && !s.Up

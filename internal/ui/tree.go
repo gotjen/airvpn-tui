@@ -208,7 +208,7 @@ func (m *model) keepRow(change func()) {
 }
 
 // setFilter changes the filter. While there is a filter, the cursor goes to
-// the first server, so that Enter connects it.
+// the first server, so that c connects it.
 func (m *model) setFilter(text string) {
 	if text == m.filter {
 		return

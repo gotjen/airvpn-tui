@@ -9,6 +9,7 @@ import (
 	tui "github.com/grindlemire/go-tui"
 
 	"airvpn-tui/internal/api"
+	"airvpn-tui/internal/tunnel"
 )
 
 const (
@@ -303,12 +304,12 @@ func (m *model) panelLines(p panel, w int) []line {
 	if m.account == nil {
 		return []line{text(dim, "No data")}
 	}
-	if m.focus != p || len(m.account.Sessions) == 0 {
+	if m.focus != p {
 		return []line{text(plain, "%d days left, sessions: %d", m.account.DaysLeft, len(m.account.Sessions))}
 	}
 	var out []line
-	for _, s := range m.account.Sessions {
-		out = append(out, line{span(plain, pad(s.Device, 16)+" "), span(cyan, s.Server)})
+	for _, r := range m.accountRows() {
+		out = append(out, m.accountLine(r))
 	}
 	return out
 }
@@ -421,7 +422,7 @@ func (m *model) detail(w int) (string, []line) {
 	}
 	return s.Name, append(out,
 		field("Entry", plain, "%s, port %d", s.EntryIP(m.opts.Entry, m.opts.EntryIPv6), m.opts.Port),
-		nil, text(dim, "Press Enter to connect"))
+		nil, text(dim, "Press c to connect"))
 }
 
 func (m *model) connectionDetail() []line {
@@ -472,7 +473,10 @@ func (m *model) connectionDetail() []line {
 		field("Device", plain, "%s", c.Device),
 		field("Kill switch", plain, "%s", onOff(c.KillSwitch)),
 		field("Split tunnel", plain, "%s", c.SplitMode),
-		ts)
+		field("Boot", plain, "%s", onOff(m.status.Boot)),
+		ts, nil,
+		field("State file", plain, "%s", tunnel.StateFile),
+		field("Keys", plain, "%s", m.core.Store.Backend()))
 }
 
 func (m *model) splitDetail(w int) []line {
@@ -493,54 +497,6 @@ func (m *model) splitDetail(w int) []line {
 	return out
 }
 
-func (m *model) accountDetail() []line {
-	if m.account == nil {
-		return []line{text(dim, "No data. Press r to try again.")}
-	}
-	days := green
-	if m.account.DaysLeft <= expiryDays {
-		days = yellow
-	}
-	out := []line{
-		field("Login", plain, "%s", m.account.Login),
-		field("Subscription", days, "%d days remain", m.account.DaysLeft),
-		field("Key store", plain, "%s", m.core.Store.Backend()),
-		nil, text(cyan, "Devices"),
-	}
-	for _, d := range m.devices {
-		l := line{span(plain, pad(d.Name, 16)+" "), span(dim, d.IPv4)}
-		if d.Name == m.opts.Device {
-			l = append(l, span(green, "  this PC"))
-		}
-		out = append(out, l)
-	}
-	list := m.account.Sessions
-	out = append(out, nil, text(cyan, "Active sessions (%d)", len(list)))
-	c := m.cursor[panelAccount]
-	if c >= len(list) {
-		return append(out, text(dim, "none"))
-	}
-	for _, s := range list {
-		out = append(out, line{span(plain, pad(s.Device, 16)+" "), span(plain, pad(s.Server, 14)),
-			span(dim, fmt.Sprintf(" ↓ %s  ↑ %s", rate(float64(s.SpeedWrite)), rate(float64(s.SpeedRead))))})
-	}
-	s := list[c]
-	out = append(out, nil, line{span(bold, s.Device+" on "+s.Server)},
-		field("Location", plain, "%s, %s", s.Location, s.Country),
-		field("Uptime", plain, "%s", duration(time.Since(time.Unix(s.Since, 0)))),
-		field("Traffic", plain, "↓ %s  ↑ %s", size(s.Write), size(s.Read)),
-		field("Exit IP", plain, "%s", s.ExitV4),
-		field("", plain, "%s", s.ExitV6))
-	if srv, ok := m.server(s.Server); ok {
-		style := green
-		if srv.Health != "ok" {
-			style = red
-		}
-		out = append(out, field("Server", style, "%s, load %d%% %s", srv.Health, srv.Load, srv.Warning))
-	}
-	return append(out, nil, text(dim, "Enter ends the session"))
-}
-
 func (m *model) footer(w int) *tui.Element {
 	if m.message != "" {
 		style := plain
@@ -549,14 +505,14 @@ func (m *model) footer(w int) *tui.Element {
 		}
 		return line{span(style, " "+strings.ReplaceAll(m.message, "\n", "; "))}.element(w, false)
 	}
-	hints := []string{"enter", "connect/open", "d", "disconnect", "/", "filter", "s", "sort", "f", "favorite", "?", "help", "q", "close"}
+	hints := []string{"c", "connect", "enter", "open", "d", "disconnect", "/", "filter", "s", "sort", "?", "help", "q", "close"}
 	switch {
 	case m.filterOn:
 		hints = []string{"enter", "keep filter", "esc", "clear"}
 	case m.focus == panelSplit, m.focus == panelOptions:
 		hints = []string{"enter", "change", "a", "apply", "d", "disconnect", "?", "help", "q", "close"}
 	case m.focus == panelAccount:
-		hints = []string{"enter", "end session", "r", "refresh", "?", "help", "q", "close"}
+		hints = []string{"n", "new device", "e", "rename", "w", "renew", "x", "delete/end", "r", "refresh", "?", "help", "q", "close"}
 	}
 	l := line{span(plain, " ")}
 	for i := 0; i < len(hints); i += 2 {
@@ -578,8 +534,11 @@ func (d *dialog) lines(w int) []line {
 	}
 	out = append(out, nil)
 	if d.input {
-		n := min(len(d.value), w-4)
-		return append(out, line{span(cyan, "> "), span(plain, strings.Repeat(maskRune, n)), span(plain.Reverse(), " ")},
+		shown := strings.Repeat(maskRune, min(len(d.value), w-4))
+		if !d.masked {
+			shown = cut(string(d.value), w-4)
+		}
+		return append(out, line{span(cyan, "> "), span(plain, shown), span(plain.Reverse(), " ")},
 			nil, line{span(blue, "enter"), span(plain, " accept  "), span(blue, "esc"), span(plain, " cancel")})
 	}
 	return append(out, line{span(blue, "y"), span(plain, " yes  "), span(blue, "n"), span(plain, " no")})
@@ -589,9 +548,9 @@ func helpLines() []line {
 	var out []line
 	for _, k := range [][2]string{
 		{"j k ↓ ↑", "move"}, {"h l ← → tab", "change the panel"}, {"1 to 5", "go to a panel"}, {"g G", "first, last"},
-		{"enter, space", "connect, open or close a group, change"}, {"d", "disconnect, or restore the network"}, {"a", "apply changed options"},
+		{"c", "connect to the selected server"}, {"enter, space", "open or close a group, change an option"}, {"d", "disconnect, or restore the network"}, {"a", "apply changed options"},
 		{"/", "filter servers and countries"}, {"s", "sort: name (tree), load, users (list)"}, {"f", "favorite on or off"},
-		{"u", "read the handshake (root)"}, {"r", "refresh"}, {"q", "close; the VPN stays on"},
+		{"n e w x", "account: new, rename, renew, delete or end"}, {"u", "read the handshake (root)"}, {"r", "refresh"}, {"q", "close; the VPN stays on"},
 	} {
 		out = append(out, line{span(blue, pad(k[0], 14)), span(plain, k[1])})
 	}

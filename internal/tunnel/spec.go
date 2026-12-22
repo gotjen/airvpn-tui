@@ -19,9 +19,12 @@ import (
 	"airvpn-tui/internal/split"
 )
 
+// StateFile records the active connection, without secrets.
+const StateFile = "/var/lib/airvpn-tui/state.json"
+
 const (
 	Interface = "airvpn0"
-	stateFile = "/var/lib/airvpn-tui/state.json"
+	stateFile = StateFile
 	lockFile  = "/run/airvpn-tui.lock"
 	bootID    = "/proc/sys/kernel/random/boot_id"
 

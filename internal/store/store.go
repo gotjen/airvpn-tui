@@ -141,6 +141,7 @@ type Options struct {
 	Favorites     []string `json:"favorites"`
 	Sort          string   `json:"sort"`
 	LastServer    string   `json:"last_server"`
+	NoOnion       bool     `json:"no_onion"`
 }
 
 func defaults() Options {
