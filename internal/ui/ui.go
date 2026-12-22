@@ -18,8 +18,8 @@ func (v *view) Watchers() []tui.Watcher {
 	}
 	return []tui.Watcher{
 		every(statusEvery, v.m.refreshStatus),
-		every(serversEvery, v.m.refreshServers),
-		every(accountEvery, v.m.refreshAccount),
+		every(serversEvery, func() { v.m.refreshServers(ignore) }),
+		every(accountEvery, func() { v.m.refreshAccount(ignore) }),
 	}
 }
 
@@ -33,6 +33,7 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	c.SelectAddress(opts)
 	m := newModel(c, opts)
 	v := &view{m: m}
 	app, err := tui.NewApp(tui.WithRootComponent(v), tui.WithMouse())
@@ -46,8 +47,8 @@ func Run() error {
 
 	m.loadKey()
 	m.refreshStatus()
-	m.refreshServers()
-	m.refreshExit()
+	m.refreshServers(m.report)
+	m.refreshExit(ignore)
 	m.refreshTailscale()
 	m.refreshSplit()
 	return app.Run()

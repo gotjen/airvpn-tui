@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -43,7 +44,8 @@ var sortModes = []string{"name", "load", "users"}
 type dialog struct {
 	title  string
 	text   []string
-	input  bool // Has a masked field.
+	input  bool // Has a field.
+	masked bool // Hides the text.
 	value  []rune
 	submit func(value string) // For input: Enter. Else: y or Enter.
 	cancel func()
@@ -83,6 +85,9 @@ type model struct {
 	helper  *elevate.Helper
 	busy    string // The action that runs now.
 	message string
+	refresh int   // Parts of the refresh that still run.
+	problem error // The first error of the refresh.
+	keepTor bool  // The user refused the normal address.
 	isError bool
 	dialog  *dialog
 	help    bool
@@ -101,7 +106,61 @@ func newModel(c *core.Core, o store.Options) *model {
 func (m *model) info(format string, a ...any) {
 	m.message, m.isError = fmt.Sprintf(format, a...), false
 }
-func (m *model) fail(err error) { m.message, m.isError = err.Error(), true }
+func (m *model) fail(err error) {
+	m.message, m.isError = err.Error(), true
+	if errors.Is(err, api.ErrOnion) && m.dialog == nil && !m.keepTor {
+		m.askNormalAddress()
+	}
+}
+
+func (m *model) askNormalAddress() {
+	m.dialog = &dialog{
+		title: "Use airvpn.org?",
+		text: []string{"The onion address of AirVPN does not answer.",
+			"Until you close the program, requests can go to airvpn.org without Tor."},
+		submit: func(string) {
+			m.core.API.UseOnion("")
+			if !m.core.API.HasKey() {
+				m.loadKey()
+			}
+			m.refreshAll()
+		},
+		cancel: func() { m.keepTor = true },
+	}
+}
+
+// refreshAll reports when all parts are complete.
+func (m *model) refreshAll() {
+	if m.refresh > 0 {
+		m.info("Refreshing")
+		return
+	}
+	m.refresh, m.problem = 3, nil
+	m.info("Refreshing")
+	m.refreshServers(m.refreshed)
+	m.refreshAccount(m.refreshed)
+	m.refreshExit(m.refreshed)
+	m.refreshSplit()
+	m.refreshTailscale()
+}
+
+func (m *model) refreshed(err error) {
+	if m.problem == nil {
+		m.problem = err
+	}
+	if m.refresh--; m.refresh > 0 {
+		return
+	}
+	if m.problem != nil {
+		m.fail(m.problem)
+	} else if m.busy == "" {
+		m.info("Refreshed at %s", time.Now().Format("15:04:05"))
+	}
+}
+
+// ignore is for refreshes by the timer. They show no error, because the next
+// one follows soon, and the old data stay on the screen.
+func ignore(error) {}
 
 // background runs work outside the main loop, then done on the main loop.
 func background[T any](m *model, work func(context.Context) (T, error), done func(T, error)) {
@@ -144,7 +203,7 @@ func (m *model) gotStatus(s tunnel.Status, err error) {
 		s.Handshake = m.status.Handshake
 	}
 	if s.Up && !m.status.Up && m.busy == "" {
-		m.refreshExit()
+		m.refreshExit(ignore)
 	}
 	if s.State != nil && m.chosenApps == nil {
 		m.chosenApps = s.State.Config.Apps
@@ -152,24 +211,23 @@ func (m *model) gotStatus(s tunnel.Status, err error) {
 	m.status, m.lastRead = s, now
 }
 
-func (m *model) refreshServers() {
+func (m *model) refreshServers(done func(error)) {
 	background(m, m.core.Servers, func(list []api.Server, err error) {
 		if list != nil {
 			m.keepRow(func() { m.servers = list })
 		}
-		if err != nil && m.busy == "" {
-			m.fail(err)
-		}
+		done(err)
 	})
 }
 
-func (m *model) refreshExit() {
+func (m *model) refreshExit(done func(error)) {
 	m.exitGen++
 	gen := m.exitGen
 	background(m, m.core.API.WhatIsMyIP, func(e api.ExitInfo, err error) {
 		if err == nil && gen == m.exitGen {
 			m.exit = e
 		}
+		done(err)
 	})
 }
 
@@ -178,8 +236,9 @@ type accountData struct {
 	devices []api.Device
 }
 
-func (m *model) refreshAccount() {
-	if m.core.API.Key == "" {
+func (m *model) refreshAccount(done func(error)) {
+	if !m.core.API.HasKey() {
+		done(nil)
 		return
 	}
 	background(m, func(ctx context.Context) (accountData, error) {
@@ -190,10 +249,8 @@ func (m *model) refreshAccount() {
 		d, err := m.core.API.Devices(ctx)
 		return accountData{u, d}, err
 	}, func(d accountData, err error) {
+		done(err)
 		if err != nil {
-			if m.busy == "" {
-				m.fail(err)
-			}
 			return
 		}
 		m.account, m.devices = &d.user, d.devices
@@ -242,7 +299,7 @@ func (m *model) loadKey() {
 			if old != "" {
 				m.askDeleteOldKey(old)
 			}
-			m.refreshAccount()
+			m.refreshAccount(m.report)
 		}
 	})
 }
@@ -252,7 +309,7 @@ func (m *model) askKey(problem string) {
 	if problem != "" {
 		text = append(text, "! "+problem)
 	}
-	m.dialog = &dialog{title: "AirVPN API key", text: text, input: true, submit: func(key string) {
+	m.dialog = &dialog{title: "AirVPN API key", text: text, input: true, masked: true, submit: func(key string) {
 		m.info("Testing the key")
 		background(m, func(ctx context.Context) (struct{}, error) { return struct{}{}, m.core.SetKey(ctx, key) },
 			func(_ struct{}, err error) {
@@ -261,7 +318,7 @@ func (m *model) askKey(problem string) {
 					return
 				}
 				m.info("The key is in: %s", m.core.Store.Backend())
-				m.refreshAccount()
+				m.refreshAccount(m.report)
 			})
 	}}
 }
@@ -320,7 +377,7 @@ func (m *model) withRoot(action string, work func(context.Context, *elevate.Help
 		}
 		m.exit = api.ExitInfo{}
 		m.refreshStatus()
-		m.refreshExit()
+		m.refreshExit(ignore)
 	})
 }
 
@@ -333,7 +390,7 @@ func (m *model) askPassword(action string) elevate.Ask {
 			if retry {
 				text = append(text, "! Wrong password. Try again.")
 			}
-			m.dialog = &dialog{title: "Password", text: text, input: true,
+			m.dialog = &dialog{title: "Password", text: text, input: true, masked: true,
 				submit: func(v string) { answer <- []byte(v) },
 				cancel: func() { close(answer) },
 			}
@@ -351,12 +408,19 @@ func (m *model) connect(s api.Server) {
 		return
 	}
 	o, apps := m.opts, slices.Clone(m.chosenApps)
+	var old tunnel.Config
+	if m.status.Up {
+		old = m.status.State.Config
+	}
 	m.withRoot("Connect to "+s.Name, func(ctx context.Context, h *elevate.Helper) error {
 		return m.core.Connect(ctx, h, o, s, apps)
 	}, func() {
 		m.opts.LastServer = s.Name
 		m.saveOptions()
 		m.info("Connected to %s", s.Name)
+		if old.Server != "" && old.Server != s.Name {
+			m.release(old, func(error) {}) // Else, the old session stays for some minutes.
+		}
 	})
 }
 
@@ -368,16 +432,48 @@ func (m *model) disconnect() {
 	c := m.status.State.Config
 	m.withRoot("Disconnect", func(_ context.Context, h *elevate.Helper) error { return m.core.Disconnect(h) }, func() {
 		m.info("The VPN is off")
-		background(m, func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, m.core.Release(ctx, c.Device, c.Server)
-		},
-			func(_ struct{}, err error) {
-				if err != nil {
-					m.fail(fmt.Errorf("the VPN is off, but AirVPN did not release the session: %w", err))
-				}
-				m.refreshAccount()
-			})
+		m.release(c, func(err error) {
+			if err != nil {
+				m.fail(fmt.Errorf("the VPN is off, but AirVPN did not release the session: %w", err))
+			}
+		})
 	})
+}
+
+func (m *model) release(c tunnel.Config, done func(error)) {
+	background(m, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, m.core.Release(ctx, c.Device, c.Server)
+	},
+		func(_ struct{}, err error) {
+			done(err)
+			m.refreshAccount(ignore)
+		})
+}
+
+// report shows an error, but not during an action.
+func (m *model) report(err error) {
+	if err != nil && m.busy == "" {
+		m.fail(err)
+	}
+}
+
+func (m *model) toggleBoot() {
+	if m.status.Boot {
+		m.withRoot("Stop the start at boot", func(_ context.Context, h *elevate.Helper) error { return h.Boot(nil) },
+			func() { m.info("The VPN does not start at boot") })
+		return
+	}
+	s, ok := m.activeServer()
+	if !ok {
+		s, ok = m.server(m.opts.LastServer)
+	}
+	if !ok {
+		m.info("Connect to a server first")
+		return
+	}
+	o := m.opts
+	m.withRoot("Start at boot", func(ctx context.Context, h *elevate.Helper) error { return m.core.EnableBoot(ctx, h, o, s) },
+		func() { m.info("The VPN starts at boot, with %s until you use a different server", s.Name) })
 }
 
 func (m *model) saveOptions() {
@@ -519,7 +615,25 @@ func (m *model) optionRows() []optionRow {
 			func() { o.Keepalive = next([]int{15, 25, 60, 0}, o.Keepalive) }},
 		{"Exit node traffic", exitNode[o.ExitDirect], "Path of traffic from other tailnet devices that use this PC as an exit node. With the kill switch on, it always uses the VPN.",
 			func() { o.ExitDirect = !o.ExitDirect }},
+		{"Start at boot", onOff(m.status.Boot), "A systemd service starts the last connection at boot. The keys are then also in " + tunnel.BootFile + ", which only root can read. The kill switch starts together with the connection, not before it.",
+			m.toggleBoot},
+		{"API address", m.apiAddress(), "auto uses the onion address of AirVPN if Tor operates on this PC. This is slower. The check of the exit IP always goes direct, and does not contain your key.", func() {
+			o.NoOnion = !o.NoOnion
+			m.core.SelectAddress(*o)
+			m.keepTor = false
+		}},
+		{"DNS blocklists", "website", "AirVPN filters DNS on its servers. The API has no function for this setting. Change it on airvpn.org: Client Area, DNS.", func() {}},
 	}
+}
+
+func (m *model) apiAddress() string {
+	switch {
+	case m.opts.NoOnion:
+		return "airvpn.org"
+	case m.core.API.OnionInUse():
+		return "auto (Tor)"
+	}
+	return "auto"
 }
 
 func (m *model) sessions() []api.Session {
@@ -538,7 +652,7 @@ func (m *model) rows(p panel) int {
 	case panelOptions:
 		return len(m.optionRows())
 	case panelAccount:
-		return len(m.sessions())
+		return len(m.accountRows())
 	}
 	return 0
 }

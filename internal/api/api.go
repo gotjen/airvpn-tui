@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -18,8 +19,13 @@ import (
 
 const (
 	DefaultBase    = "https://airvpn.org/api/"
-	requestTimeout = 20 * time.Second
-	tlsTimeout     = 10 * time.Second
+	onionBase      = "https://airvpn3epnw2fnsbx5x2ppzjs6vxtdarldas7wjyqvhscj7x43fxylqd.onion/api/"
+	whatIsMyIP     = "whatismyip"
+	requestTimeout = 15 * time.Second
+	onionTimeout   = 45 * time.Second
+	torDial        = 300 * time.Millisecond
+	pingAfter      = 4 * time.Second
+	pingTimeout    = 4 * time.Second
 	idleTimeout    = 90 * time.Second
 	maxBody        = 8 << 20
 	devicePoll     = 4 * time.Second
@@ -29,71 +35,155 @@ const (
 // ErrNoDevice means that the account has no device with the requested name.
 var ErrNoDevice = errors.New("device not found on the AirVPN account")
 
+// ErrOnion means that the onion address did not answer.
+var ErrOnion = errors.New("the onion address of AirVPN does not answer")
+
 type Client struct {
 	Base string
-	Key  string
+	key  atomic.Pointer[string] // Background work can change it.
 	http atomic.Pointer[http.Client]
+	tor  atomic.Pointer[http.Client] // Not nil: use the onion address.
 	poll time.Duration
 }
 
 func New(key string) *Client {
-	c := &Client{Base: DefaultBase, Key: key, poll: devicePoll}
+	c := &Client{Base: DefaultBase, poll: devicePoll}
+	c.SetKey(key)
 	c.ResetConnections()
 	return c
+}
+
+func (c *Client) SetKey(key string) { c.key.Store(&key) }
+func (c *Client) HasKey() bool      { return *c.key.Load() != "" }
+
+func newHTTP(proxy func(*http.Request) (*url.URL, error), timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy:               proxy,
+			ForceAttemptHTTP2:   true,
+			TLSHandshakeTimeout: timeout,
+			IdleConnTimeout:     idleTimeout,
+			// Find dead connections, for example after a change of the exit.
+			HTTP2: &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout},
+		},
+		// A redirect could carry the API key to a different host.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the API sent a redirect; refused to protect the key")
+		},
+	}
 }
 
 // ResetConnections makes new requests use new connections. Call it after a
 // route change: an HTTP/2 connection through the old route does not answer,
 // and a request that is active keeps it in use.
 func (c *Client) ResetConnections() {
-	old := c.http.Swap(&http.Client{
-		Timeout: requestTimeout,
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			ForceAttemptHTTP2:   true,
-			TLSHandshakeTimeout: tlsTimeout,
-			IdleConnTimeout:     idleTimeout,
-		},
-		// A redirect could carry the API key to a different host.
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("the API sent a redirect; refused to protect the key")
-		},
-	})
-	if old != nil {
+	if old := c.http.Swap(newHTTP(http.ProxyFromEnvironment, requestTimeout)); old != nil {
 		old.CloseIdleConnections()
 	}
 }
 
+// UseOnion sends requests to the onion address through a Tor SOCKS port. An
+// empty port goes back to the normal address.
+func (c *Client) UseOnion(socks string) {
+	if socks == "" {
+		c.tor.Store(nil)
+		return
+	}
+	// The proxy gets the host name, so no DNS request leaves this PC.
+	c.tor.Store(newHTTP(http.ProxyURL(&url.URL{Scheme: "socks5h", Host: socks}), onionTimeout))
+}
+
+func (c *Client) OnionInUse() bool { return c.tor.Load() != nil }
+
+// FindTor returns the SOCKS port of a local Tor, or an empty string.
+func FindTor() string {
+	for _, addr := range []string{"127.0.0.1:9050", "127.0.0.1:9150"} { // Service, browser.
+		if isSOCKS(addr) {
+			return addr
+		}
+	}
+	return ""
+}
+
+func isSOCKS(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, torDial)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	if conn.SetDeadline(time.Now().Add(torDial)) != nil {
+		return false
+	}
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil { // Version 5, no password.
+		return false
+	}
+	reply := make([]byte, 2)
+	_, err = io.ReadFull(conn, reply)
+	return err == nil && reply[0] == 5 && reply[1] == 0
+}
+
+// get sends a request. If a request that changes nothing gets no answer, it
+// tries one time more on a new connection.
 func (c *Client) get(ctx context.Context, service string, auth bool, params url.Values) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+service+"/?"+params.Encode(), nil)
+	body, err := c.try(ctx, service, auth, params)
+	var network *url.Error
+	readOnly := service != "disconnect" && !params.Has("action")
+	if readOnly && errors.As(err, &network) && ctx.Err() == nil && !c.OnionInUse() {
+		c.ResetConnections()
+		body, err = c.try(ctx, service, auth, params)
+	}
+	if errors.As(err, &network) {
+		reason := network.Err
+		if network.Timeout() {
+			reason = errors.New("no answer in time")
+		}
+		if c.OnionInUse() && service != whatIsMyIP {
+			return nil, fmt.Errorf("%w (%w)", ErrOnion, reason)
+		}
+		err = reason // The URL is long and does not help.
+	}
+	if err != nil {
+		return nil, fmt.Errorf("AirVPN API %s: %w", service, err)
+	}
+	return body, nil
+}
+
+func (c *Client) try(ctx context.Context, service string, auth bool, params url.Values) ([]byte, error) {
+	base, client := c.Base, c.http.Load()
+	// Through Tor, whatismyip cannot see the address of this PC.
+	if tor := c.tor.Load(); tor != nil && service != whatIsMyIP {
+		base, client = onionBase, tor
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+service+"/?"+params.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "airvpn-tui")
 	if auth {
-		if c.Key == "" {
+		if !c.HasKey() {
 			return nil, errors.New("no API key")
 		}
-		req.Header.Set("API-KEY", c.Key)
+		req.Header.Set("API-KEY", *c.key.Load())
 	}
-	resp, err := c.http.Load().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("AirVPN API %s: %w", service, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return nil, fmt.Errorf("AirVPN API %s: %w", service, err)
+		return nil, &url.Error{Op: "Get", URL: service, Err: err}
 	}
 	// Errors can arrive with status 200, so always look at the body.
 	var e struct {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(body, &e) == nil && e.Error != "" {
-		return nil, fmt.Errorf("AirVPN API %s: %s", service, e.Error)
+		return nil, errors.New(e.Error)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("AirVPN API %s: HTTP %d", service, resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return body, nil
 }
@@ -205,7 +295,12 @@ type Device struct {
 	Status string `json:"status"`
 	IPv4   string `json:"wireguard_ipv4"`
 	IPv6   string `json:"wireguard_ipv6"`
+	Renews int    `json:"renew_counter"`
 }
+
+// Ready is false while AirVPN makes, renews or deletes the keys. A change in
+// that time can get lost.
+func (d Device) Ready() bool { return d.Status == "ready" }
 
 func (c *Client) Devices(ctx context.Context) ([]Device, error) {
 	var r struct {
@@ -240,16 +335,21 @@ func (c *Client) AddDevice(ctx context.Context, name string) (Device, error) {
 	if r.ID == "" {
 		return Device{}, errors.New("AirVPN API devices: no id for the new device")
 	}
-	if _, err := c.get(ctx, "devices", true, url.Values{"action": {"modify"}, "id": {r.ID}, "name": {name}}); err != nil {
+	if err := c.RenameDevice(ctx, r.ID, name); err != nil {
 		return Device{}, err
 	}
+	return c.waitDevice(ctx, r.ID, func(d Device) bool { return true })
+}
+
+// waitDevice waits until a device is ready and agrees with a condition.
+func (c *Client) waitDevice(ctx context.Context, id string, ok func(Device) bool) (Device, error) {
 	for range devicePolls {
 		devs, err := c.Devices(ctx)
 		if err != nil {
 			return Device{}, err
 		}
 		for _, d := range devs {
-			if d.ID == r.ID && d.Status == "ready" {
+			if d.ID == id && d.Ready() && ok(d) {
 				return d, nil
 			}
 		}
@@ -259,7 +359,34 @@ func (c *Client) AddDevice(ctx context.Context, name string) (Device, error) {
 		case <-time.After(c.poll):
 		}
 	}
-	return Device{}, errors.New("the new device is not ready; try again in some minutes")
+	return Device{}, errors.New("AirVPN did not complete the device keys; look again in some minutes")
+}
+
+func (c *Client) RenameDevice(ctx context.Context, id, name string) error {
+	return c.deviceAction(ctx, "modify", id, url.Values{"name": {name}})
+}
+
+func (c *Client) DeleteDevice(ctx context.Context, id string) error {
+	return c.deviceAction(ctx, "delete", id, url.Values{})
+}
+
+// RenewDevice replaces the keys and the tunnel addresses of a device.
+func (c *Client) RenewDevice(ctx context.Context, d Device) error {
+	if err := c.deviceAction(ctx, "renew", d.ID, url.Values{}); err != nil {
+		return err
+	}
+	_, err := c.waitDevice(ctx, d.ID, func(now Device) bool { return now.Renews > d.Renews })
+	return err
+}
+
+func (c *Client) deviceAction(ctx context.Context, action, id string, params url.Values) error {
+	if id == "" {
+		return errors.New("no device id")
+	}
+	params.Set("action", action)
+	params.Set("id", id)
+	_, err := c.get(ctx, "devices", true, params)
+	return err
 }
 
 // Generate returns the WireGuard configuration of a device. All servers use
@@ -312,7 +439,7 @@ type ExitInfo struct {
 
 func (c *Client) WhatIsMyIP(ctx context.Context) (ExitInfo, error) {
 	var r ExitInfo
-	err := c.getJSON(ctx, "whatismyip", false, nil, &r)
+	err := c.getJSON(ctx, whatIsMyIP, false, nil, &r)
 	return r, err
 }
 

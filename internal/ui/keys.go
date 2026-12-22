@@ -2,12 +2,10 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"unicode"
 
 	tui "github.com/grindlemire/go-tui"
 
-	"airvpn-tui/internal/api"
 	"airvpn-tui/internal/elevate"
 )
 
@@ -149,6 +147,8 @@ func (m *model) runeKey(r rune) {
 		m.setFocus(panel(r - '1'))
 	case ' ':
 		m.activate()
+	case 'c':
+		m.connectSelected()
 	case 'd':
 		m.disconnect()
 	case 'a':
@@ -161,15 +161,24 @@ func (m *model) runeKey(r rune) {
 	case 'f':
 		m.toggleFavorite()
 	case 'r':
-		m.refreshServers()
-		m.refreshAccount()
-		m.refreshSplit()
-		m.refreshTailscale()
-		m.refreshExit()
-		m.info("Refreshing")
+		m.refreshAll()
+	case 'n', 'e', 'w', 'x':
+		if m.focus == panelAccount {
+			m.accountKey(r)
+		}
 	case 'u':
 		m.withRoot("Read the handshake", func(context.Context, *elevate.Helper) error { return nil }, func() {})
 	}
+}
+
+// connectSelected is on its own key, so that Enter cannot change the
+// connection by mistake.
+func (m *model) connectSelected() {
+	if s, ok := m.selectedServer(); ok && m.focus == panelServers {
+		m.connect(s)
+		return
+	}
+	m.info("Select a server in the Servers panel first")
 }
 
 func (m *model) setFocus(p panel) {
@@ -201,7 +210,7 @@ func (m *model) activate() {
 		if r, ok := m.selectedRow(); ok && r.group {
 			m.toggleGroup(r.key)
 		} else if ok {
-			m.connect(r.servers[0])
+			m.info("Press c to connect to %s", r.label)
 		}
 	case panelSplit:
 		if rows := m.splitRows(); c < len(rows) && rows[c].toggle != nil {
@@ -213,30 +222,5 @@ func (m *model) activate() {
 			rows[c].change()
 			m.saveOptions()
 		}
-	case panelAccount:
-		if list := m.sessions(); c < len(list) {
-			m.askEndSession(list[c])
-		}
 	}
-}
-
-func (m *model) askEndSession(s api.Session) {
-	text := []string{fmt.Sprintf("This ends the AirVPN session of %q on %s.", s.Device, s.Server)}
-	if api.SharedServer(m.sessions(), s.Device, s.Server) {
-		text = append(text, "! Other devices use this server. Their sessions end too.")
-	}
-	if m.status.Up && m.status.State.Config.Server == s.Server {
-		text = append(text, "! This PC uses this server. Use d to disconnect it.")
-	}
-	m.dialog = &dialog{title: "End the session?", text: text, submit: func(string) {
-		background(m, func(ctx context.Context) (int, error) { return m.core.API.Disconnect(ctx, s.Server) },
-			func(ended int, err error) {
-				if err != nil {
-					m.fail(err)
-					return
-				}
-				m.info("AirVPN ended %d sessions on %s. The list changes later.", ended, s.Server)
-				m.refreshAccount()
-			})
-	}}
 }

@@ -26,6 +26,7 @@ const (
 	opDown   = "down"
 	opStatus = "status"
 	opScope  = "scope"
+	opBoot   = "boot"
 
 	codeNoHandshake = "no-handshake"
 	helperPath      = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin"
@@ -62,6 +63,12 @@ func handle(r request) response {
 		}
 	case opDown:
 		err = tunnel.Down()
+	case opBoot:
+		if r.Spec == nil {
+			err = tunnel.DisableBoot()
+		} else {
+			err = tunnel.EnableBoot(*r.Spec)
+		}
 	case opScope:
 		err = tunnel.AddScope(r.Path)
 	case opStatus:
@@ -155,6 +162,12 @@ func (h *Helper) Up(s tunnel.Spec) error { _, err := h.call(request{Op: opUp, Sp
 func (h *Helper) Down() error            { _, err := h.call(request{Op: opDown}); return err }
 func (h *Helper) AddScope(p string) error {
 	_, err := h.call(request{Op: opScope, Path: p})
+	return err
+}
+
+// Boot starts this connection at each boot. Nil stops that.
+func (h *Helper) Boot(s *tunnel.Spec) error {
+	_, err := h.call(request{Op: opBoot, Spec: s})
 	return err
 }
 
