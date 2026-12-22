@@ -1,0 +1,11 @@
+# Local notes
+/CLAUDE.md
+/.claude/
+# Captured account data and large dumps
+/raw/
+/dns/
+# Secrets and build output
+*.conf
+*.apikey
+/dist/
+/airvpn-tui
