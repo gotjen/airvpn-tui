@@ -60,6 +60,7 @@ The AirVPN API cannot change DNS blocklists. Change them on airvpn.org.
 | `c` | connect to the selected server |
 | Enter, Space | open or close a group, or change an option |
 | `n` `e` `w` `x` | Account panel: new device, rename, renew the keys, delete the device or end the session |
+| `e` | Status panel: export a `.conf` file (see Export) |
 | `d` | disconnect |
 | `a` | apply changed options |
 | `/` | filter |
@@ -69,6 +70,16 @@ The AirVPN API cannot change DNS blocklists. Change them on airvpn.org.
 | `r` | refresh |
 | `?` | help |
 | `q` | close |
+
+## Export
+
+In the Status panel, `e` writes a config for `wg-quick` to `/etc/wireguard`. It does not change the network. It uses the server that is selected in the Servers panel. If no server is selected, it uses the connected server, or the last one. It uses the current options, but `wg-quick` has no kill switch or split tunnel.
+
+```
+sudo wg-quick up NAME
+```
+
+The file has the keys of the device of this PC. If you renew the keys, export it again. Disconnect this tool before you use the file.
 
 ## Files
 

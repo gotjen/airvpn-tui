@@ -27,8 +27,10 @@ const (
 	opStatus = "status"
 	opScope  = "scope"
 	opBoot   = "boot"
+	opExport = "export"
 
 	codeNoHandshake = "no-handshake"
+	codeExists      = "exists"
 	helperPath      = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin"
 	prompt          = "airvpn-tui password: "
 	maxRequest      = 1 << 20
@@ -42,6 +44,9 @@ type request struct {
 	Op   string       `json:"op"`
 	Spec *tunnel.Spec `json:"spec,omitempty"`
 	Path string       `json:"path,omitempty"`
+	// Name and Replace are for an export.
+	Name    string `json:"name,omitempty"`
+	Replace bool   `json:"replace,omitempty"`
 }
 
 type response struct {
@@ -69,6 +74,12 @@ func handle(r request) response {
 		} else {
 			err = tunnel.EnableBoot(*r.Spec)
 		}
+	case opExport:
+		if r.Spec == nil {
+			err = errors.New("no connection data")
+		} else {
+			err = tunnel.Export(*r.Spec, r.Name, r.Replace)
+		}
 	case opScope:
 		err = tunnel.AddScope(r.Path)
 	case opStatus:
@@ -82,6 +93,9 @@ func handle(r request) response {
 		out.Error = err.Error()
 		if errors.Is(err, tunnel.ErrNoHandshake) {
 			out.Code = codeNoHandshake
+		}
+		if errors.Is(err, tunnel.ErrExists) {
+			out.Code = codeExists
 		}
 	}
 	return out
@@ -152,6 +166,8 @@ func result(r response) (response, error) {
 	switch {
 	case r.Code == codeNoHandshake:
 		return r, fmt.Errorf("%w%s", tunnel.ErrNoHandshake, strings.TrimPrefix(r.Error, tunnel.ErrNoHandshake.Error()))
+	case r.Code == codeExists:
+		return r, tunnel.ErrExists
 	case r.Error != "":
 		return r, errors.New(r.Error)
 	}
@@ -168,6 +184,13 @@ func (h *Helper) AddScope(p string) error {
 // Boot starts this connection at each boot. Nil stops that.
 func (h *Helper) Boot(s *tunnel.Spec) error {
 	_, err := h.call(request{Op: opBoot, Spec: s})
+	return err
+}
+
+// Export writes a wg-quick config. It returns tunnel.ErrExists if the name is
+// in use and replace is false.
+func (h *Helper) Export(s tunnel.Spec, name string, replace bool) error {
+	_, err := h.call(request{Op: opExport, Spec: &s, Name: name, Replace: replace})
 	return err
 }
 
