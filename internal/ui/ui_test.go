@@ -474,7 +474,7 @@ func TestLogoutWarnsAboutTheVPN(t *testing.T) {
 	m.status = tunnel.Status{Up: true, Boot: true, State: &tunnel.State{}}
 	m.askLogout()
 	text := strings.Join(m.dialog.text, " ")
-	if !strings.Contains(text, "disconnects the VPN") || !strings.Contains(text, "start at boot") {
+	if !strings.Contains(text, "disconnects the VPN") || !strings.Contains(text, "start at boot") || !strings.Contains(text, tunnel.ExportDir) {
 		t.Error(text)
 	}
 }

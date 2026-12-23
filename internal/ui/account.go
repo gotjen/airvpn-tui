@@ -11,6 +11,7 @@ import (
 	"airvpn-tui/internal/api"
 	"airvpn-tui/internal/elevate"
 	"airvpn-tui/internal/store"
+	"airvpn-tui/internal/tunnel"
 )
 
 const maxDeviceName = 32
@@ -89,7 +90,8 @@ func (m *model) askLogout() {
 		m.info("You are not logged in. Press i to log in.")
 		return
 	}
-	text := []string{"This deletes the API key and the WireGuard keys from this PC. Your AirVPN account and its devices do not change."}
+	text := []string{"This deletes the API key and the WireGuard keys from this PC. Your AirVPN account and its devices do not change.",
+		"Exported .conf files stay in " + tunnel.ExportDir + ". They contain the private key. Delete them yourself."}
 	if m.status.State != nil {
 		text = append(text, "! This disconnects the VPN.")
 	}

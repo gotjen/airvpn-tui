@@ -43,7 +43,7 @@ airvpn-tui -h, --help       show the usage
 
 The first start asks for the API key. The first connection makes an AirVPN device with the hostname of the PC.
 
-To use a different account, press `o` in the Account panel, then enter the new API key. A logout disconnects the VPN, stops the start at boot, and deletes the API key and the WireGuard keys from the PC. It does not change the AirVPN account: its devices stay, and the API key stays valid until you delete it on airvpn.org.
+To use a different account, press `o` in the Account panel, then enter the new API key. A logout disconnects the VPN, stops the start at boot, and deletes the API key and the WireGuard keys from the PC. It does not delete exported `.conf` files (see Export): they contain the private key, so delete them yourself. It does not change the AirVPN account: its devices stay, and the API key stays valid until you delete it on airvpn.org.
 
 The VPN stays on after you close the interface. To start it at boot, use `Start at boot` in the Options panel. This needs systemd and an installed program (see Installation).
 
