@@ -21,7 +21,7 @@ cat > "$root/DEBIAN/control" <<EOF
 Package: airvpn-tui
 Version: $version
 Architecture: $arch
-Maintainer: airvpn-tui <noreply@localhost>
+Maintainer: Henry Gotjen <hgotjen@gmail.com>
 Section: net
 Priority: optional
 Recommends: sudo | doas, ca-certificates
