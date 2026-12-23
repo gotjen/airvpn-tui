@@ -2,6 +2,7 @@
 
 Terminal interface for AirVPN with WireGuard. Linux only.
 
+![status pane](./screenshot/status.png)
 ## Requirements
 
 - Kernel with WireGuard and nftables
